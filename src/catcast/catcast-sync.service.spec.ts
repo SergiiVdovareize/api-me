@@ -204,7 +204,7 @@ describe('CatcastSyncService', () => {
 
       const initRes = await service.pairInit(ctxA, {});
       expect(initRes.code).toHaveLength(4);
-      expect(initRes.code).toMatch(/^[A-P]{4}$/);
+      expect(initRes.code).toMatch(/^[A-O]{4}$/);
       expect(new Set(initRes.code).size).toBe(4);
       expect(initRes.pairSecret).toHaveLength(64);
 
@@ -285,15 +285,15 @@ describe('CatcastSyncService', () => {
       expect(status.status).toBe('rejected');
     });
 
-    it('blocks brute-force attempts on pairConfirm across different codes and validates 4-char A-P format', async () => {
+    it('blocks brute-force attempts on pairConfirm across different codes and validates 4-char A-O format', async () => {
       await expect(
         service.pairConfirm({ code: 'AABC', deviceId: 'dev-b' }, '10.0.0.1')
       ).rejects.toThrow(BadRequestException);
       await expect(
-        service.pairConfirm({ code: 'XYZ1', deviceId: 'dev-b' }, '10.0.0.1')
+        service.pairConfirm({ code: 'ABCP', deviceId: 'dev-b' }, '10.0.0.1')
       ).rejects.toThrow(BadRequestException);
 
-      const missCodes = ['ABCD', 'EFGH', 'IJKL', 'MNOP', 'ABCE'];
+      const missCodes = ['ABCD', 'EFGH', 'IJKL', 'MNOJ', 'ABCE'];
       for (const code of missCodes) {
         await expect(service.pairConfirm({ code, deviceId: 'dev-b' }, '10.0.0.1')).rejects.toThrow(
           NotFoundException

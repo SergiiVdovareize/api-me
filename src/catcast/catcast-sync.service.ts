@@ -159,7 +159,7 @@ export class CatcastSyncService {
   private isValidPairCode(code: string): boolean {
     return (
       code.length === CATCAST_SYNC_CONSTANTS.PAIR_CODE_LENGTH &&
-      /^[A-P]+$/.test(code) &&
+      /^[A-O]+$/.test(code) &&
       new Set(code).size === CATCAST_SYNC_CONSTANTS.PAIR_CODE_LENGTH
     );
   }
@@ -406,7 +406,7 @@ export class CatcastSyncService {
     if (!this.isValidPairCode(code)) {
       throw new BadRequestException({
         error: CATCAST_SYNC_CONSTANTS.ERROR_CODES.PAIR_CODE_INVALID,
-        message: 'Pairing code must consist of 4 unique characters from A-P',
+        message: 'Pairing code must consist of 4 unique characters from A-O',
       });
     }
 
