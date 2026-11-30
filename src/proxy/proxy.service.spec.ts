@@ -476,6 +476,9 @@ describe('ProxyService', () => {
       expect(isAllowedProxyDomain('stream.kinobazaua.com')).toBe(true);
       expect(isAllowedProxyDomain('kinobaza.com.ua')).toBe(true);
       expect(isAllowedProxyDomain('cdn.kinobaza.com.ua')).toBe(true);
+      expect(isAllowedProxyDomain('uaserials.vip')).toBe(true);
+      expect(isAllowedProxyDomain('uakino.best')).toBe(true);
+      expect(isAllowedProxyDomain('www.uakino.best')).toBe(true);
       expect(isAllowedProxyDomain('attacker-ashdi.vip')).toBe(false);
       expect(isAllowedProxyDomain('google.com')).toBe(false);
     });
@@ -488,6 +491,14 @@ describe('ProxyService', () => {
       expect(getDomainHeaders('kinobaza.com.ua')).toEqual({
         referer: 'https://kinobaza.com.ua/',
         origin: 'https://kinobaza.com.ua',
+      });
+      expect(getDomainHeaders('uaserials.vip')).toEqual({
+        referer: 'https://uaserials.vip/',
+        origin: 'https://uaserials.vip',
+      });
+      expect(getDomainHeaders('www.uakino.best')).toEqual({
+        referer: 'https://uakino.best/',
+        origin: 'https://uakino.best',
       });
       const headers = getDomainHeaders('unknown-domain.com');
       expect(headers).toEqual({

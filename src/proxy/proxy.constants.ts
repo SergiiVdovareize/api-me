@@ -47,6 +47,16 @@ export const PROXY_DOMAIN_RULES: readonly DomainHeaderRule[] = [
     referer: 'https://kinobaza.com.ua/',
     origin: 'https://kinobaza.com.ua',
   },
+  {
+    matchDomains: ['uaserials.vip'],
+    referer: 'https://uaserials.vip/',
+    origin: 'https://uaserials.vip',
+  },
+  {
+    matchDomains: ['uakino.best', 'www.uakino.best'],
+    referer: 'https://uakino.best/',
+    origin: 'https://uakino.best',
+  },
 ] as const;
 
 export const ALLOWED_PROXY_DOMAINS: readonly string[] = PROXY_DOMAIN_RULES.flatMap(
