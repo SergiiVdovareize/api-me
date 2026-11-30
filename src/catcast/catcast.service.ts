@@ -455,9 +455,9 @@ export class CatcastService {
   }
 
   /**
-   * Revokes allowlist access for a device by its ID or deviceId string.
+   * Resolves a CatcastDevice by numeric ID or deviceId string.
    */
-  async revokeDeviceAccess(identifier: string | number) {
+  private async findDeviceByIdentifier(identifier: string | number) {
     if (!this.prisma) {
       throw new Error('Database service unavailable');
     }
@@ -472,7 +472,35 @@ export class CatcastService {
       throw new NotFoundException(`Device "${identifier}" not found`);
     }
 
-    const updated = await this.prisma.catcastDevice.update({
+    return device;
+  }
+
+  /**
+   * Assigns or updates the custom display name for a CatCast device.
+   */
+  async renameDevice(identifier: string | number, deviceName: string) {
+    const device = await this.findDeviceByIdentifier(identifier);
+    const trimmedName = (deviceName || '').trim().slice(0, 120);
+    if (!trimmedName) {
+      throw new BadRequestException('Device name cannot be empty');
+    }
+
+    const updated = await this.prisma!.catcastDevice.update({
+      where: { id: device.id },
+      data: { deviceName: trimmedName },
+    });
+
+    this.logger.log(`Device "${device.deviceId}" renamed to "${trimmedName}"`);
+    return updated;
+  }
+
+  /**
+   * Revokes allowlist access for a device by its ID or deviceId string.
+   */
+  async revokeDeviceAccess(identifier: string | number) {
+    const device = await this.findDeviceByIdentifier(identifier);
+
+    const updated = await this.prisma!.catcastDevice.update({
       where: { id: device.id },
       data: { isAllowed: false },
     });

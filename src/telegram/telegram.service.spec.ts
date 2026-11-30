@@ -84,6 +84,11 @@ describe('TelegramService', () => {
         deviceId: 'android_9774d56d',
         isAllowed: false,
       }),
+      renameDevice: jest.fn().mockResolvedValue({
+        id: 1,
+        deviceId: 'android_9774d56d',
+        deviceName: 'Living Room TV',
+      }),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -1187,6 +1192,138 @@ describe('TelegramService', () => {
         expect(global.fetch).toHaveBeenCalledWith(
           expect.stringContaining('/sendMessage'),
           expect.objectContaining({ body: expect.stringContaining('Revoke cmd error') })
+        );
+      });
+
+      it('should prompt for device name after approving a new device and save it on text reply', async () => {
+        mockCatcastService.approveDeviceRequest!.mockResolvedValueOnce({
+          success: true,
+          alreadyProcessed: false,
+          request: { id: 'req_new', status: 'approved' },
+          device: { id: 42, model: 'Pixel 9 Pro', platform: 'mobile_web' },
+        } as any);
+        mockCatcastService.renameDevice!.mockResolvedValueOnce({
+          id: 42,
+          deviceId: 'dev_42',
+          deviceName: 'Мій Pixel',
+        } as any);
+
+        await service.handleIncomingUpdate({
+          update_id: 321,
+          callback_query: {
+            id: 'cb_approve_new',
+            from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+            message: {
+              message_id: 80,
+              date: 1720000000,
+              chat: { id: 12345, type: 'private' },
+              text: 'New device',
+            },
+            data: 'catcast_dev_approve:req_new',
+          },
+        });
+
+        expect(global.fetch).toHaveBeenCalledWith(
+          expect.stringContaining('/sendMessage'),
+          expect.objectContaining({
+            body: expect.stringContaining('catcast_dev_rename_skip'),
+          })
+        );
+
+        await service.handleIncomingUpdate({
+          update_id: 322,
+          message: {
+            message_id: 322,
+            date: 1720000000,
+            chat: { id: 12345, type: 'private' },
+            from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+            text: 'Мій Pixel',
+          },
+        });
+
+        expect(mockCatcastService.renameDevice).toHaveBeenCalledWith(42, 'Мій Pixel');
+        expect(global.fetch).toHaveBeenCalledWith(
+          expect.stringContaining('/sendMessage'),
+          expect.objectContaining({
+            body: expect.stringContaining('Імʼя пристрою збережено'),
+          })
+        );
+      });
+
+      it('should skip device naming when catcast_dev_rename_skip is clicked', async () => {
+        await service.setAwaitingDeviceRename(12345, 42);
+        await service.handleIncomingUpdate({
+          update_id: 323,
+          callback_query: {
+            id: 'cb_skip_rename',
+            from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+            message: { message_id: 81, date: 1720000000, chat: { id: 12345, type: 'private' } },
+            data: 'catcast_dev_rename_skip',
+          },
+        });
+
+        expect(await service.getAwaitingDeviceRename(12345)).toBeNull();
+        expect(global.fetch).toHaveBeenCalledWith(
+          expect.stringContaining('/editMessageText'),
+          expect.objectContaining({
+            body: expect.stringContaining('Імʼя пристрою не змінено'),
+          })
+        );
+      });
+
+      it('should include rename button in device list and prompt on catcast_dev_rename:<id>', async () => {
+        const rendered = service.renderCatcastDeviceList([
+          {
+            id: 1,
+            deviceId: 'android_9774d56d',
+            platform: 'android_tv',
+            model: 'MIBOX4',
+            createdAt: new Date(),
+          },
+        ]);
+        expect(rendered.markup.inline_keyboard[0][0]).toEqual({
+          text: '✏️ Імʼя #1',
+          callback_data: 'catcast_dev_rename:1',
+        });
+
+        await service.handleIncomingUpdate({
+          update_id: 324,
+          callback_query: {
+            id: 'cb_rename_1',
+            from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+            message: { message_id: 82, date: 1720000000, chat: { id: 12345, type: 'private' } },
+            data: 'catcast_dev_rename:1',
+          },
+        });
+
+        expect(await service.getAwaitingDeviceRename(12345)).toEqual({ deviceId: '1' });
+        expect(global.fetch).toHaveBeenCalledWith(
+          expect.stringContaining('/sendMessage'),
+          expect.objectContaining({
+            body: expect.stringContaining('Введіть імʼя для'),
+          })
+        );
+      });
+
+      it('should cancel awaiting device rename on /cancel', async () => {
+        await service.setAwaitingDeviceRename(12345, 1);
+        await service.handleIncomingUpdate({
+          update_id: 325,
+          message: {
+            message_id: 325,
+            date: 1720000000,
+            chat: { id: 12345, type: 'private' },
+            from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+            text: '/cancel',
+          },
+        });
+
+        expect(await service.getAwaitingDeviceRename(12345)).toBeNull();
+        expect(global.fetch).toHaveBeenCalledWith(
+          expect.stringContaining('/sendMessage'),
+          expect.objectContaining({
+            body: expect.stringContaining('Введення імені пристрою скасовано'),
+          })
         );
       });
     });

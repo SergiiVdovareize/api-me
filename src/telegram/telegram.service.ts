@@ -54,6 +54,10 @@ const KEYBOARDS = {
 export class TelegramService implements OnModuleInit {
   private readonly logger = new Logger(TelegramService.name);
   private readonly inMemoryAwaitingTask = new Map<number | string, number>();
+  private readonly inMemoryAwaitingDeviceRename = new Map<
+    number | string,
+    { deviceId: string | number; expiresAt: number }
+  >();
 
   constructor(
     private readonly configService: ConfigService,
@@ -145,6 +149,82 @@ export class TelegramService implements OnModuleInit {
     if (this.redisReader) {
       await this.redisReader.delete(`telegram:awaiting_task:${chatId}`);
     }
+  }
+
+  /**
+   * Checks if a chat is currently awaiting a CatCast device name input.
+   */
+  async getAwaitingDeviceRename(
+    chatId: number | string
+  ): Promise<{ deviceId: string | number } | null> {
+    const mem = this.inMemoryAwaitingDeviceRename.get(chatId);
+    if (mem && mem.expiresAt > Date.now()) {
+      return { deviceId: mem.deviceId };
+    }
+    if (mem) {
+      this.inMemoryAwaitingDeviceRename.delete(chatId);
+    }
+
+    if (this.redisReader) {
+      const val = await this.redisReader.read(`telegram:awaiting_rename:${chatId}`);
+      if (val) {
+        return { deviceId: /^\d+$/.test(val) ? Number(val) : val };
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Sets the "awaiting device rename" state for a chat (default 5 minutes TTL).
+   */
+  async setAwaitingDeviceRename(
+    chatId: number | string,
+    deviceId: string | number,
+    ttlSeconds = 300
+  ): Promise<void> {
+    this.inMemoryAwaitingDeviceRename.set(chatId, {
+      deviceId,
+      expiresAt: Date.now() + ttlSeconds * 1000,
+    });
+    if (this.redisReader) {
+      await this.redisReader.write(
+        `telegram:awaiting_rename:${chatId}`,
+        String(deviceId),
+        ttlSeconds
+      );
+    }
+  }
+
+  /**
+   * Clears the "awaiting device rename" state for a chat.
+   */
+  async clearAwaitingDeviceRename(chatId: number | string): Promise<void> {
+    this.inMemoryAwaitingDeviceRename.delete(chatId);
+    if (this.redisReader) {
+      await this.redisReader.delete(`telegram:awaiting_rename:${chatId}`);
+    }
+  }
+
+  private async promptForDeviceRename(
+    chatId: number | string,
+    deviceId: string | number,
+    label?: string
+  ): Promise<void> {
+    await this.setAwaitingDeviceRename(chatId, deviceId);
+    const deviceHint = label
+      ? `<b>${escapeHtml(label)}</b>`
+      : `пристрою #${escapeHtml(String(deviceId))}`;
+    await this.sendMessage(
+      chatId,
+      `✏️ <b>Введіть імʼя для ${deviceHint}</b>\n\n<i>Надішліть нову назву текстовим повідомленням протягом 5 хвилин або натисніть «Пропустити».</i>`,
+      {
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [[{ text: '⏭️ Пропустити', callback_data: 'catcast_dev_rename_skip' }]],
+        },
+      }
+    );
   }
 
   /**
@@ -252,8 +332,13 @@ export class TelegramService implements OnModuleInit {
 
     // 4. Command handling: /cancel
     if (textTrimmed === '/cancel') {
+      const hadRename = await this.getAwaitingDeviceRename(chatId);
       await this.clearAwaitingTask(chatId);
-      await this.sendMessage(chatId, '❌ *Створення задачі скасовано.*');
+      await this.clearAwaitingDeviceRename(chatId);
+      await this.sendMessage(
+        chatId,
+        hadRename ? '❌ *Введення імені пристрою скасовано.*' : '❌ *Створення задачі скасовано.*'
+      );
       return { processed: 1, createdTasks: [] };
     }
 
@@ -337,6 +422,44 @@ export class TelegramService implements OnModuleInit {
         chatId,
         '🎙️ *Записуйте голосове, фото з підписом або пишіть текст задачі...*\n\n_(Очікую ваше повідомлення протягом 5 хвилин)_'
       );
+      return { processed: 1, createdTasks: [] };
+    }
+
+    // 6.5. Awaiting CatCast device rename input
+    const awaitingRename = await this.getAwaitingDeviceRename(chatId);
+    if (awaitingRename) {
+      if (!textTrimmed) {
+        await this.sendMessage(
+          chatId,
+          '⚠️ Надішліть текстове повідомлення з іменем пристрою або натисніть /cancel.'
+        );
+        return { processed: 1, createdTasks: [] };
+      }
+      await this.clearAwaitingDeviceRename(chatId);
+      if (!this.catcastService) {
+        await this.sendMessage(chatId, '⚠️ CatCast недоступний.');
+        return { processed: 1, createdTasks: [] };
+      }
+      try {
+        const updated = await this.catcastService.renameDevice(
+          awaitingRename.deviceId,
+          textTrimmed
+        );
+        await this.sendMessage(
+          chatId,
+          `✅ <b>Імʼя пристрою збережено:</b> ${escapeHtml(updated.deviceName || textTrimmed)}`,
+          {
+            parse_mode: 'HTML',
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: '📱 Список пристроїв', callback_data: 'catcast_devices_list' }],
+              ],
+            },
+          }
+        );
+      } catch (err: any) {
+        await this.sendMessage(chatId, `❌ Помилка перейменування: ${err.message}`);
+      }
       return { processed: 1, createdTasks: [] };
     }
 
@@ -487,9 +610,35 @@ export class TelegramService implements OnModuleInit {
           parse_mode: 'HTML',
           reply_markup: { inline_keyboard: [] },
         });
+
+        if (!res.alreadyProcessed && res.device) {
+          const label = res.device.model || res.device.platform || `#${res.device.id}`;
+          await this.promptForDeviceRename(chatId, res.device.id, label);
+        }
       } catch (err: any) {
         await this.answerCallbackQuery(callbackQuery.id, `❌ Помилка: ${err.message}`);
       }
+      return { processed: 1, createdTasks: [] };
+    }
+
+    if (data === 'catcast_dev_rename_skip') {
+      await this.clearAwaitingDeviceRename(chatId);
+      await this.answerCallbackQuery(callbackQuery.id, '⏭️ Пропущено');
+      await this.editMessageText(chatId, messageId, '⏭️ <i>Імʼя пристрою не змінено.</i>', {
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [] },
+      });
+      return { processed: 1, createdTasks: [] };
+    }
+
+    if (data.startsWith('catcast_dev_rename:')) {
+      const deviceId = data.replace('catcast_dev_rename:', '').trim();
+      if (!this.catcastService) {
+        await this.answerCallbackQuery(callbackQuery.id, '⚠️ CatCast недоступний');
+        return { processed: 1, createdTasks: [] };
+      }
+      await this.answerCallbackQuery(callbackQuery.id, '✏️ Введіть нове імʼя');
+      await this.promptForDeviceRename(chatId, deviceId);
       return { processed: 1, createdTasks: [] };
     }
 
@@ -732,6 +881,10 @@ export class TelegramService implements OnModuleInit {
       text += `   <i>Схвалено: ${new Date(dev.createdAt).toLocaleDateString('uk-UA')}</i>\n\n`;
 
       keyboardRows.push([
+        {
+          text: `✏️ Імʼя #${dev.id}`,
+          callback_data: `catcast_dev_rename:${dev.id}`,
+        },
         {
           text: `🚫 Відкликати #${dev.id}`,
           callback_data: `catcast_dev_revoke:${dev.id}`,

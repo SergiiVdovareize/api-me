@@ -143,9 +143,9 @@ describe('CatcastService', () => {
     });
 
     it('should throw Error if prisma is unavailable in requestDeviceAccess', async () => {
-      await expect(service.requestDeviceAccess({ deviceId: 'dev_1', platform: 'web' })).rejects.toThrow(
-        'Database service unavailable'
-      );
+      await expect(
+        service.requestDeviceAccess({ deviceId: 'dev_1', platform: 'web' })
+      ).rejects.toThrow('Database service unavailable');
     });
 
     it('should return approved immediately if device is in allowlist', async () => {
@@ -479,9 +479,7 @@ describe('CatcastService', () => {
 
       it('should throw NotFoundException if request not found in denyDeviceRequest', async () => {
         mockPrisma.catcastDeviceRequest.findUnique.mockResolvedValue(null);
-        await expect(dbService.denyDeviceRequest('req_missing')).rejects.toThrow(
-          NotFoundException
-        );
+        await expect(dbService.denyDeviceRequest('req_missing')).rejects.toThrow(NotFoundException);
       });
 
       it('should throw Error if prisma is missing in denyDeviceRequest', async () => {
@@ -537,9 +535,40 @@ describe('CatcastService', () => {
       });
 
       it('should throw Error if prisma is missing in revokeDeviceAccess', async () => {
-        await expect(service.revokeDeviceAccess(1)).rejects.toThrow(
-          'Database service unavailable'
-        );
+        await expect(service.revokeDeviceAccess(1)).rejects.toThrow('Database service unavailable');
+      });
+
+      it('should rename a device by id and trim/truncate to 120 chars', async () => {
+        mockPrisma.catcastDevice.findUnique.mockResolvedValue({
+          id: 3,
+          deviceId: 'dev_3',
+          isAllowed: true,
+        });
+        mockPrisma.catcastDevice.update.mockResolvedValue({
+          id: 3,
+          deviceId: 'dev_3',
+          deviceName: 'Living Room TV',
+        });
+
+        const res = await dbService.renameDevice(3, '  Living Room TV  ');
+        expect(res.deviceName).toBe('Living Room TV');
+        expect(mockPrisma.catcastDevice.update).toHaveBeenCalledWith({
+          where: { id: 3 },
+          data: { deviceName: 'Living Room TV' },
+        });
+      });
+
+      it('should throw BadRequestException when renameDevice receives empty name', async () => {
+        mockPrisma.catcastDevice.findUnique.mockResolvedValue({
+          id: 3,
+          deviceId: 'dev_3',
+        });
+        await expect(dbService.renameDevice(3, '   ')).rejects.toThrow(BadRequestException);
+      });
+
+      it('should throw NotFoundException if device not found in renameDevice', async () => {
+        mockPrisma.catcastDevice.findUnique.mockResolvedValue(null);
+        await expect(dbService.renameDevice(999, 'My TV')).rejects.toThrow(NotFoundException);
       });
     });
   });
