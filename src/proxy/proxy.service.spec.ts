@@ -1,11 +1,11 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { ProxyService } from './proxy.service';
 import { Request, Response } from 'express';
 import { EventEmitter } from 'events';
 import * as https from 'https';
 import * as http from 'http';
-import { isAllowedProxyDomain, getDomainHeaders } from './proxy.constants';
+import { isAllowedProxyDomain, isBlockedMediaDomain, getDomainHeaders } from './proxy.constants';
 
 class MockUpstreamResponse extends EventEmitter {
   statusCode: number;
@@ -116,35 +116,22 @@ describe('ProxyService', () => {
   });
 
   describe('forwardStream headers & routing', () => {
-    it('should forward request to ashdi.vip with correct Referer and Origin headers', async () => {
-      const req = createMockRequest('https://ashdi.vip/hls/index.m3u8');
+    it('should block media domains (ashdi.vip, *.ashdi.vip, zetvideo.net, *.zetvideo.net) with 403', async () => {
       const res = createMockResponse();
+      const httpsSpy = jest.spyOn(https, 'request');
 
-      const mockUpstreamReq = new MockUpstreamRequest();
-      const mockUpstreamRes = new MockUpstreamResponse(200, {
-        'content-type': 'application/vnd.apple.mpegurl',
-        'content-length': '123',
-      });
+      for (const blockedUrl of [
+        'https://ashdi.vip/hls/index.m3u8',
+        'https://node1.ashdi.vip/hls/seg.ts',
+        'https://zetvideo.net/video.mp4',
+        'https://sub.zetvideo.net/video.mp4',
+      ]) {
+        await expect(service.handleProxy(createMockRequest(blockedUrl), res)).rejects.toThrow(
+          ForbiddenException
+        );
+      }
 
-      const httpsSpy = jest
-        .spyOn(https, 'request')
-        .mockImplementation((_url: any, opts: any, callback: any) => {
-          expect(opts.headers['Referer']).toBe('https://ashdi.vip/');
-          expect(opts.headers['Origin']).toBe('https://ashdi.vip');
-          expect(opts.headers['User-Agent']).toContain('Mozilla/5.0');
-          callback(mockUpstreamRes);
-          return mockUpstreamReq as any;
-        });
-
-      const handlePromise = service.handleProxy(req, res);
-      mockUpstreamRes.emit('end');
-      await handlePromise;
-
-      expect(httpsSpy).toHaveBeenCalled();
-      expect(res.setHeader).toHaveBeenCalledWith('Access-Control-Allow-Origin', '*');
-      expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'application/vnd.apple.mpegurl');
-      expect(res.status).toHaveBeenCalledWith(200);
-      expect(mockUpstreamRes.pipe).toHaveBeenCalledWith(res);
+      expect(httpsSpy).not.toHaveBeenCalled();
     });
 
     it('should forward request to club.uakino.fun with correct Referer and Origin headers', async () => {
@@ -166,8 +153,8 @@ describe('ProxyService', () => {
       await handlePromise;
     });
 
-    it('should forward request to uafix.net/zetvideo.net with correct Referer and Origin headers', async () => {
-      const req = createMockRequest('https://sub.zetvideo.net/video.mp4');
+    it('should forward request to uafix.net with correct Referer and Origin headers', async () => {
+      const req = createMockRequest('https://sub.uafix.net/page.html');
       const res = createMockResponse();
 
       const mockUpstreamReq = new MockUpstreamRequest();
@@ -186,7 +173,7 @@ describe('ProxyService', () => {
     });
 
     it('should forward Range header and return 206 Partial Content if received from upstream', async () => {
-      const req = createMockRequest('https://ashdi.vip/video.ts', {
+      const req = createMockRequest('https://club.uakino.fun/video.ts', {
         range: 'bytes=0-1024',
       });
       const res = createMockResponse();
@@ -214,7 +201,7 @@ describe('ProxyService', () => {
     });
 
     it('should handle Range header as an array and fallback status when undefined', async () => {
-      const req = createMockRequest('https://ashdi.vip/video.ts', {
+      const req = createMockRequest('https://club.uakino.fun/video.ts', {
         range: ['bytes=0-500'],
       });
       const res = createMockResponse();
@@ -236,7 +223,7 @@ describe('ProxyService', () => {
     });
 
     it('should ignore malformed Range header', async () => {
-      const req = createMockRequest('https://ashdi.vip/video.ts', {
+      const req = createMockRequest('https://club.uakino.fun/video.ts', {
         range: 'malformed_range_value',
       });
       const res = createMockResponse();
@@ -256,7 +243,7 @@ describe('ProxyService', () => {
     });
 
     it('should use http.request when URL is http protocol', async () => {
-      const req = createMockRequest('http://ashdi.vip/video.ts');
+      const req = createMockRequest('http://club.uakino.fun/video.ts');
       const res = createMockResponse();
 
       const mockUpstreamReq = new MockUpstreamRequest();
@@ -279,12 +266,12 @@ describe('ProxyService', () => {
 
   describe('redirects and error scenarios', () => {
     it('should follow redirects when upstream returns 302 with location', async () => {
-      const req = createMockRequest('https://ashdi.vip/old-stream.m3u8');
+      const req = createMockRequest('https://club.uakino.fun/old-stream.m3u8');
       const res = createMockResponse();
 
       const mockRedirectReq = new MockUpstreamRequest();
       const mockRedirectRes = new MockUpstreamResponse(302, {
-        location: 'https://ashdi.vip/node2/stream.m3u8',
+        location: 'https://club.uakino.fun/node2/stream.m3u8',
       });
 
       const mockFinalReq = new MockUpstreamRequest();
@@ -298,11 +285,11 @@ describe('ProxyService', () => {
         .mockImplementation((targetUrl: any, _opts: any, callback: any) => {
           callCount++;
           if (callCount === 1) {
-            expect(targetUrl).toBe('https://ashdi.vip/old-stream.m3u8');
+            expect(targetUrl).toBe('https://club.uakino.fun/old-stream.m3u8');
             callback(mockRedirectRes);
             return mockRedirectReq as any;
           } else {
-            expect(targetUrl).toBe('https://ashdi.vip/node2/stream.m3u8');
+            expect(targetUrl).toBe('https://club.uakino.fun/node2/stream.m3u8');
             callback(mockFinalRes);
             return mockFinalReq as any;
           }
@@ -317,12 +304,12 @@ describe('ProxyService', () => {
     });
 
     it('should respond with 502 when max redirects are exceeded', async () => {
-      const req = createMockRequest('https://ashdi.vip/loop');
+      const req = createMockRequest('https://club.uakino.fun/loop');
       const res = createMockResponse();
 
       const mockReq = new MockUpstreamRequest();
       const mockRes = new MockUpstreamResponse(302, {
-        location: 'https://ashdi.vip/loop',
+        location: 'https://club.uakino.fun/loop',
       });
 
       jest.spyOn(https, 'request').mockImplementation((_url: any, _opts: any, callback: any) => {
@@ -339,7 +326,7 @@ describe('ProxyService', () => {
     });
 
     it('should respond with 502 when upstream request emits error', async () => {
-      const req = createMockRequest('https://ashdi.vip/fail');
+      const req = createMockRequest('https://club.uakino.fun/fail');
       const res = createMockResponse();
 
       const mockReq = new MockUpstreamRequest();
@@ -359,7 +346,7 @@ describe('ProxyService', () => {
     });
 
     it('should respond with 400 when redirect location is an invalid URL', async () => {
-      const req = createMockRequest('https://ashdi.vip/stream');
+      const req = createMockRequest('https://club.uakino.fun/stream');
       const res = createMockResponse();
 
       const mockReq = new MockUpstreamRequest();
@@ -379,7 +366,7 @@ describe('ProxyService', () => {
     });
 
     it('should respond with 403 when redirect target domain is not allowed', async () => {
-      const req = createMockRequest('https://ashdi.vip/stream');
+      const req = createMockRequest('https://club.uakino.fun/stream');
       const res = createMockResponse();
 
       const mockReq = new MockUpstreamRequest();
@@ -401,7 +388,7 @@ describe('ProxyService', () => {
     });
 
     it('should respond with 502 when upstream response stream emits error', async () => {
-      const req = createMockRequest('https://ashdi.vip/stream');
+      const req = createMockRequest('https://club.uakino.fun/stream');
       const res = createMockResponse();
 
       const mockReq = new MockUpstreamRequest();
@@ -423,7 +410,7 @@ describe('ProxyService', () => {
     });
 
     it('should destroy upstream request when client request closes', async () => {
-      const req = createMockRequest('https://ashdi.vip/stream');
+      const req = createMockRequest('https://club.uakino.fun/stream');
       const res = createMockResponse();
 
       const mockReq = new MockUpstreamRequest();
@@ -438,7 +425,7 @@ describe('ProxyService', () => {
     });
 
     it('should respond with 504 when upstream socket times out', async () => {
-      const req = createMockRequest('https://ashdi.vip/hang');
+      const req = createMockRequest('https://club.uakino.fun/hang');
       const res = createMockResponse();
 
       const mockReq = new MockUpstreamRequest();
@@ -467,10 +454,14 @@ describe('ProxyService', () => {
 
   describe('proxy.constants helpers', () => {
     it('isAllowedProxyDomain should correctly identify whitelisted domains and subdomains', () => {
-      expect(isAllowedProxyDomain('ashdi.vip')).toBe(true);
-      expect(isAllowedProxyDomain('node1.ashdi.vip')).toBe(true);
+      expect(isBlockedMediaDomain('ashdi.vip')).toBe(true);
+      expect(isBlockedMediaDomain('node1.ashdi.vip')).toBe(true);
+      expect(isBlockedMediaDomain('zetvideo.net')).toBe(true);
+      expect(isBlockedMediaDomain('sub.zetvideo.net')).toBe(true);
+      expect(isAllowedProxyDomain('ashdi.vip')).toBe(false);
+      expect(isAllowedProxyDomain('node1.ashdi.vip')).toBe(false);
       expect(isAllowedProxyDomain('club.uakino.fun')).toBe(true);
-      expect(isAllowedProxyDomain('zetvideo.net')).toBe(true);
+      expect(isAllowedProxyDomain('zetvideo.net')).toBe(false);
       expect(isAllowedProxyDomain('uafix.net')).toBe(true);
       expect(isAllowedProxyDomain('kinobazaua.com')).toBe(true);
       expect(isAllowedProxyDomain('stream.kinobazaua.com')).toBe(true);
