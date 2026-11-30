@@ -21,19 +21,16 @@ export const DEFAULT_OUTBOUND_HEADERS = {
   Accept: '*/*',
 } as const;
 
+export const BLOCKED_MEDIA_DOMAINS: readonly string[] = ['ashdi.vip', 'zetvideo.net'] as const;
+
 export const PROXY_DOMAIN_RULES: readonly DomainHeaderRule[] = [
-  {
-    matchDomains: ['ashdi.vip'],
-    referer: 'https://ashdi.vip/',
-    origin: 'https://ashdi.vip',
-  },
   {
     matchDomains: ['club.uakino.fun'],
     referer: 'https://club.uakino.fun/',
     origin: 'https://club.uakino.fun',
   },
   {
-    matchDomains: ['zetvideo.net', 'uafix.net'],
+    matchDomains: ['uafix.net'],
     referer: 'https://uafix.net/',
     origin: 'https://uafix.net',
   },
@@ -86,6 +83,7 @@ export const PROXY_ERROR_MESSAGES = {
   URL_REQUIRED: 'Query parameter "url" is required',
   INVALID_URL: 'Invalid URL format',
   DOMAIN_NOT_ALLOWED: (domain: string) => `Domain ${domain} is not allowed`,
+  MEDIA_DOMAINS_NOT_ALLOWED: 'Media domains are not allowed on proxy',
   REDIRECT_NOT_ALLOWED: (domain: string) => `Redirect to domain "${domain}" is not allowed`,
   INVALID_REDIRECT_URL: 'Invalid redirect URL',
   TOO_MANY_REDIRECTS: 'Too many redirects',
@@ -94,8 +92,18 @@ export const PROXY_ERROR_MESSAGES = {
   SOCKET_TIMEOUT: 'Socket timeout while waiting for upstream',
 } as const;
 
+export function isBlockedMediaDomain(hostname: string): boolean {
+  const normalized = hostname.toLowerCase();
+  return BLOCKED_MEDIA_DOMAINS.some(
+    domain => normalized === domain || normalized.endsWith(`.${domain}`)
+  );
+}
+
 export function isAllowedProxyDomain(hostname: string): boolean {
   const normalized = hostname.toLowerCase();
+  if (isBlockedMediaDomain(normalized)) {
+    return false;
+  }
   return ALLOWED_PROXY_DOMAINS.some(
     domain => normalized === domain || normalized.endsWith(`.${domain}`)
   );

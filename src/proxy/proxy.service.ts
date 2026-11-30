@@ -1,4 +1,4 @@
-import { Injectable, BadRequestException, Logger } from '@nestjs/common';
+import { Injectable, BadRequestException, ForbiddenException, Logger } from '@nestjs/common';
 import { Request, Response } from 'express';
 import * as http from 'http';
 import * as https from 'https';
@@ -12,6 +12,7 @@ import {
   applyProxyCorsHeaders,
   getDomainHeaders,
   isAllowedProxyDomain,
+  isBlockedMediaDomain,
 } from './proxy.constants';
 
 @Injectable()
@@ -29,6 +30,10 @@ export class ProxyService {
       parsedUrl = new URL(rawTarget.trim());
     } catch {
       throw new BadRequestException(PROXY_ERROR_MESSAGES.INVALID_URL);
+    }
+
+    if (isBlockedMediaDomain(parsedUrl.hostname)) {
+      throw new ForbiddenException(PROXY_ERROR_MESSAGES.MEDIA_DOMAINS_NOT_ALLOWED);
     }
 
     if (!isAllowedProxyDomain(parsedUrl.hostname)) {
@@ -56,6 +61,17 @@ export class ProxyService {
       const parsed = new URL(targetUrl);
 
       const client = parsed.protocol === 'https:' ? https : http;
+
+      if (isBlockedMediaDomain(parsed.hostname)) {
+        if (!res.headersSent) {
+          applyProxyCorsHeaders(res);
+          res.status(403).json({
+            message: PROXY_ERROR_MESSAGES.MEDIA_DOMAINS_NOT_ALLOWED,
+            statusCode: 403,
+          });
+        }
+        return resolve();
+      }
 
       if (!isAllowedProxyDomain(parsed.hostname)) {
         if (!res.headersSent) {
@@ -91,7 +107,12 @@ export class ProxyService {
         if (ct) {
           outboundHeaders['Content-Type'] = ct;
         }
-        if (req.body && (typeof req.body === 'object' || typeof req.body === 'string' || Buffer.isBuffer(req.body))) {
+        if (
+          req.body &&
+          (typeof req.body === 'object' ||
+            typeof req.body === 'string' ||
+            Buffer.isBuffer(req.body))
+        ) {
           if (Buffer.isBuffer(req.body) || typeof req.body === 'string') {
             bodyPayload = req.body;
           } else if (typeof req.body === 'object' && Object.keys(req.body).length > 0) {
