@@ -1,0 +1,8 @@
+node_modules
+coverage
+workers
+test
+.github
+.vscode
+.agents
+docs
