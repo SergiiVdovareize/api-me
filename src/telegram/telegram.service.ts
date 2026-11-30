@@ -704,12 +704,31 @@ export class TelegramService implements OnModuleInit {
     const keyboardRows: TelegramInlineKeyboardButton[][] = [];
 
     devices.forEach((dev, idx) => {
-      const model = escapeHtml(dev.model || 'Пристрій');
-      const platform = escapeHtml(dev.platform);
+      const deviceTitle = dev.deviceName || dev.model || 'Пристрій';
+      const titleParts = [deviceTitle, dev.os, dev.browser]
+        .filter((part): part is string => Boolean(part && String(part).trim()))
+        .map(part => escapeHtml(String(part).trim()));
+      const platform = escapeHtml(dev.platform || 'unknown');
       const devId = dev.deviceId || '';
       const deviceIdShort = escapeHtml(devId.length > 22 ? devId.slice(0, 20) + '...' : devId);
-      text += `<b>${idx + 1}. ${model}</b> (${platform})\n`;
-      text += `   <code>${deviceIdShort}</code>\n`;
+      const location = [dev.city, dev.country].filter(Boolean).join(', ');
+      const syncStr = dev.syncLastSeenAt
+        ? new Date(dev.syncLastSeenAt).toLocaleString('uk-UA', {
+            timeZone: 'Europe/Kyiv',
+            day: '2-digit',
+            month: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : null;
+
+      text += `<b>${idx + 1}. ${titleParts.join(' • ')}</b>\n`;
+      text += `   <code>${deviceIdShort}</code> • <i>${platform}</i>\n`;
+      if (syncStr || location) {
+        const syncPart = syncStr ? `Остання синхр.: ${syncStr}` : 'Не синхронізувався';
+        const locPart = location ? ` • ${escapeHtml(location)}` : '';
+        text += `   🔄 <i>${syncPart}${locPart}</i>\n`;
+      }
       text += `   <i>Схвалено: ${new Date(dev.createdAt).toLocaleDateString('uk-UA')}</i>\n\n`;
 
       keyboardRows.push([

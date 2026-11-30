@@ -1085,9 +1085,43 @@ describe('TelegramService', () => {
       });
 
       it('should handle empty devices list and error handling in list/revoke commands', async () => {
-        // 1. renderCatcastDeviceList with empty list
+        // 1. renderCatcastDeviceList with empty list and rich device metadata
         const emptyRender = service.renderCatcastDeviceList([]);
         expect(emptyRender.text).toContain('Наразі немає жодного дозволеного пристрою');
+
+        const richRender = service.renderCatcastDeviceList([
+          {
+            id: 1,
+            deviceId: 'dev_mac_123',
+            deviceName: null,
+            model: 'Apple Mac',
+            os: 'macOS',
+            browser: 'Chrome',
+            platform: 'desktop_web',
+            city: 'Lviv',
+            country: 'UA',
+            syncLastSeenAt: new Date('2026-12-01T00:24:00+02:00'),
+            createdAt: new Date('2026-11-28T10:00:00Z'),
+          },
+          {
+            id: 2,
+            deviceId: 'dev_tv_456',
+            deviceName: null,
+            model: 'Samsung TV (UE50CU8000UXUA)',
+            os: 'Tizen',
+            browser: null,
+            platform: 'tizen_tv',
+            city: null,
+            country: null,
+            syncLastSeenAt: null,
+            createdAt: new Date('2026-11-28T10:00:00Z'),
+          },
+        ]);
+        expect(richRender.text).toContain('Apple Mac • macOS • Chrome');
+        expect(richRender.text).toContain('desktop_web');
+        expect(richRender.text).toContain('Lviv, UA');
+        expect(richRender.text).toContain('Samsung TV (UE50CU8000UXUA) • Tizen');
+        expect(richRender.text).toContain('tizen_tv');
 
         // 2. catcast_devices_list error
         mockCatcastService.listAllowedDevices!.mockRejectedValueOnce(new Error('List error'));
