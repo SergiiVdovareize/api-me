@@ -1,0 +1,9 @@
+name = "catcast-stream-proxy"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+# Optional: uncomment if vdovareize.me DNS is managed in Cloudflare
+routes = [
+  { pattern = "stream.vdovareize.me", custom_domain = true }
+]
