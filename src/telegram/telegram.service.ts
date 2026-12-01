@@ -447,7 +447,7 @@ export class TelegramService implements OnModuleInit {
         );
         await this.sendMessage(
           chatId,
-          `✅ <b>Імʼя пристрою збережено:</b> ${escapeHtml(updated.deviceName || textTrimmed)}`,
+          `✅ <b>Імʼя пристрою збережено:</b> ${escapeHtml(updated.customName || textTrimmed)}`,
           {
             parse_mode: 'HTML',
             reply_markup: {
@@ -873,7 +873,13 @@ export class TelegramService implements OnModuleInit {
           })
         : null;
 
-      text += `<b>${idx + 1}. ${titleParts.join(' • ')}</b>\n`;
+      const customName = dev.customName ? escapeHtml(String(dev.customName).trim()) : '';
+      if (customName) {
+        text += `<b>${idx + 1}. ${customName}</b>\n`;
+        text += `   ${titleParts.join(' • ')}\n`;
+      } else {
+        text += `<b>${idx + 1}. ${titleParts.join(' • ')}</b>\n`;
+      }
       text += `   <code>${deviceIdShort}</code> • <i>${platform}</i>\n`;
       if (syncStr || location) {
         const syncPart = syncStr ? `Остання синхр.: ${syncStr}` : 'Не синхронізувався';

@@ -87,7 +87,7 @@ describe('TelegramService', () => {
       renameDevice: jest.fn().mockResolvedValue({
         id: 1,
         deviceId: 'android_9774d56d',
-        deviceName: 'Living Room TV',
+        customName: 'Living Room TV',
       }),
     };
 
@@ -1205,7 +1205,7 @@ describe('TelegramService', () => {
         mockCatcastService.renameDevice!.mockResolvedValueOnce({
           id: 42,
           deviceId: 'dev_42',
-          deviceName: 'Мій Pixel',
+          customName: 'Мій Pixel',
         } as any);
 
         await service.handleIncomingUpdate({
@@ -1269,6 +1269,22 @@ describe('TelegramService', () => {
             body: expect.stringContaining('Імʼя пристрою не змінено'),
           })
         );
+      });
+
+      it('should render custom name as separate title and keep technical name', () => {
+        const rendered = service.renderCatcastDeviceList([
+          {
+            id: 1,
+            deviceId: 'web_ea5f5e0000000000000059b340',
+            platform: 'tizen_tv',
+            deviceName: 'Samsung TV (UE50CU8000UXUA)',
+            customName: 'ТВ Кухня',
+            os: 'Tizen',
+            createdAt: new Date(),
+          },
+        ]);
+        expect(rendered.text).toContain('<b>1. ТВ Кухня</b>');
+        expect(rendered.text).toContain('Samsung TV (UE50CU8000UXUA) • Tizen');
       });
 
       it('should include rename button in device list and prompt on catcast_dev_rename:<id>', async () => {

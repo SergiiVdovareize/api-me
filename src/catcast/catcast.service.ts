@@ -479,16 +479,16 @@ export class CatcastService {
   /**
    * Assigns or updates the custom display name for a CatCast device.
    */
-  async renameDevice(identifier: string | number, deviceName: string) {
+  async renameDevice(identifier: string | number, customName: string) {
     const device = await this.findDeviceByIdentifier(identifier);
-    const trimmedName = (deviceName || '').trim().slice(0, 120);
+    const trimmedName = (customName || '').trim().slice(0, 120);
     if (!trimmedName) {
       throw new BadRequestException('Device name cannot be empty');
     }
 
     const updated = await this.prisma!.catcastDevice.update({
       where: { id: device.id },
-      data: { deviceName: trimmedName },
+      data: { customName: trimmedName },
     });
 
     this.logger.log(`Device "${device.deviceId}" renamed to "${trimmedName}"`);

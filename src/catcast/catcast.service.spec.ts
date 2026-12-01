@@ -547,14 +547,14 @@ describe('CatcastService', () => {
         mockPrisma.catcastDevice.update.mockResolvedValue({
           id: 3,
           deviceId: 'dev_3',
-          deviceName: 'Living Room TV',
+          customName: 'Living Room TV',
         });
 
         const res = await dbService.renameDevice(3, '  Living Room TV  ');
-        expect(res.deviceName).toBe('Living Room TV');
+        expect(res.customName).toBe('Living Room TV');
         expect(mockPrisma.catcastDevice.update).toHaveBeenCalledWith({
           where: { id: 3 },
-          data: { deviceName: 'Living Room TV' },
+          data: { customName: 'Living Room TV' },
         });
       });
 
