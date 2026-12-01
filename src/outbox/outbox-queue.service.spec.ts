@@ -127,7 +127,14 @@ describe('OutboxQueueService', () => {
           values: [
             ['Timestamp', 'Message', 'Chat ID', 'Parse Mode', 'Status', 'Sent At'],
             ['2026-10-26 12:00:00', 'Episode 1 released', '1252877', 'HTML', 'PENDING', ''],
-            ['2026-10-26 11:00:00', 'Old message', '1252877', 'HTML', 'SENT', '2026-10-26 11:00:05'],
+            [
+              '2026-10-26 11:00:00',
+              'Old message',
+              '1252877',
+              'HTML',
+              'SENT',
+              '2026-10-26 11:00:05',
+            ],
           ],
         },
       });

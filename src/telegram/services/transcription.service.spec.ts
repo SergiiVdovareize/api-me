@@ -22,7 +22,9 @@ describe('TranscriptionService (Telegram)', () => {
     (configService.get as jest.Mock).mockReturnValue(undefined);
 
     const result = await service.transcribeAudio(Buffer.from('fake-audio'));
-    expect(result).toContain('Voice memo recorded, but Whisper transcription API key is not configured.');
+    expect(result).toContain(
+      'Voice memo recorded, but Whisper transcription API key is not configured.'
+    );
   });
 
   it('should call Groq Whisper API when GROQ_API_KEY is configured', async () => {

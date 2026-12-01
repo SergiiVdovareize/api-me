@@ -14,7 +14,9 @@ export class TranscriptionService {
    * Round-robins across indexed keys if multiple exist.
    */
   private getMistralApiKey(): string | undefined {
-    const baseKey = this.configService.get<string>('MISTRAL_API_KEY')?.trim() || process.env.MISTRAL_API_KEY?.trim();
+    const baseKey =
+      this.configService.get<string>('MISTRAL_API_KEY')?.trim() ||
+      process.env.MISTRAL_API_KEY?.trim();
     if (baseKey) return baseKey;
 
     const indexedKeys: string[] = [];
@@ -66,7 +68,9 @@ export class TranscriptionService {
     } else if (mistralApiKey) {
       apiUrl = 'https://api.mistral.ai/v1/audio/transcriptions';
       apiKey = mistralApiKey;
-      model = this.configService.get<string>('MISTRAL_TRANSCRIBE_MODEL')?.trim() || 'voxtral-mini-transcribe-3';
+      model =
+        this.configService.get<string>('MISTRAL_TRANSCRIBE_MODEL')?.trim() ||
+        'voxtral-mini-transcribe-3';
       providerName = 'Mistral';
     } else {
       apiUrl = 'https://api.openai.com/v1/audio/transcriptions';

@@ -82,9 +82,12 @@ describe('WhatsappService', () => {
     it('should reject invalid HMAC signature', () => {
       (configService.get as jest.Mock).mockReturnValue('app_secret_123');
 
-      expect(service.verifySignature('body', 'sha256=invalidhex00000000000000000000000000000000000000000000000000000000')).toBe(
-        false
-      );
+      expect(
+        service.verifySignature(
+          'body',
+          'sha256=invalidhex00000000000000000000000000000000000000000000000000000000'
+        )
+      ).toBe(false);
     });
   });
 
@@ -212,7 +215,9 @@ describe('WhatsappService', () => {
         Buffer.from('fake-audio-bytes'),
         'audio/ogg; codecs=opus'
       );
-      expect(result.createdTasks[0].title).toBe('fix(billing): resolve duplicate charge on checkout');
+      expect(result.createdTasks[0].title).toBe(
+        'fix(billing): resolve duplicate charge on checkout'
+      );
       expect(projectBoardService.createDraftItem).toHaveBeenCalledWith(
         'fix(billing): resolve duplicate charge on checkout',
         expect.stringContaining('Resolve duplicate charge bug')

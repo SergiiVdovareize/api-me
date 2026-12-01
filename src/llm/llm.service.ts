@@ -79,7 +79,7 @@ export class LlmService {
 
         try {
           return JSON.parse(cleaned) as T;
-        } catch (initialParseErr: any) {
+        } catch {
           const sanitized = this.sanitizeJsonControlCharacters(cleaned);
           return JSON.parse(sanitized) as T;
         }

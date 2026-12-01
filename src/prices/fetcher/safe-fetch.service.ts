@@ -173,7 +173,9 @@ export class SafeFetchService {
       if (!response.ok) {
         const cfRay = response.headers.get('cf-ray');
         const cfExtra = cfRay ? ` (Cloudflare Ray: ${cfRay})` : '';
-        throw new Error(`HTTP ${response.status} ${response.statusText}${cfExtra} for ${currentUrl}`);
+        throw new Error(
+          `HTTP ${response.status} ${response.statusText}${cfExtra} for ${currentUrl}`
+        );
       }
 
       // 4. Verify Content-Type
@@ -402,11 +404,7 @@ export class SafeFetchService {
   /**
    * Fetches the page through Scrape.do API proxy with automated Cloudflare/WAF bypass.
    */
-  async fetchViaScrapeDo(
-    url: string,
-    token: string,
-    options?: SafeFetchOptions
-  ): Promise<string> {
+  async fetchViaScrapeDo(url: string, token: string, options?: SafeFetchOptions): Promise<string> {
     const timeoutMs = options?.timeoutMs ?? 30000;
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);

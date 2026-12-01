@@ -34,10 +34,7 @@ export const PRICES_CONFIG = {
 };
 
 export type PriceCheckFailureType =
-  | 'WAF_BLOCKED'
-  | 'NOT_FOUND'
-  | 'NETWORK_ERROR'
-  | 'EXTRACTION_FAILED';
+  'WAF_BLOCKED' | 'NOT_FOUND' | 'NETWORK_ERROR' | 'EXTRACTION_FAILED';
 
 export interface CheckProductResult {
   status: 'CHANGED' | 'UNCHANGED' | 'FAILED' | 'SKIPPED';
@@ -112,9 +109,7 @@ export class PricesService {
       extracted = await this.extractProductData(normalizedUrl, domain);
     } catch (err: any) {
       this.logger.warn(`Failed initial fetch for ${normalizedUrl}: ${err.message}`);
-      throw new BadRequestException(
-        `Failed to fetch product from ${domain}: ${err.message}`
-      );
+      throw new BadRequestException(`Failed to fetch product from ${domain}: ${err.message}`);
     }
 
     if (!extracted || !extracted.price) {
@@ -204,7 +199,6 @@ export class PricesService {
       reason?: string;
     }> = [];
 
-
     for (let i = 0; i < products.length; i += PRICES_CONFIG.CONCURRENCY_LIMIT) {
       const chunk = products.slice(i, i + PRICES_CONFIG.CONCURRENCY_LIMIT);
       const settled = await Promise.allSettled(
@@ -276,9 +270,7 @@ export class PricesService {
   /**
    * Processes a single product with distributed Redis lock.
    */
-  private async processProductWithLock(
-    product: PriceProduct
-  ): Promise<CheckProductResult> {
+  private async processProductWithLock(product: PriceProduct): Promise<CheckProductResult> {
     const lockKey = `lock:price-product:${product.id}`;
     let acquiredLock = false;
 
@@ -316,9 +308,7 @@ export class PricesService {
   /**
    * Checks an individual product and updates state, history, and notifications.
    */
-  private async checkSingleProduct(
-    product: PriceProduct
-  ): Promise<CheckProductResult> {
+  private async checkSingleProduct(product: PriceProduct): Promise<CheckProductResult> {
     let extracted: ExtractedProductData | null = null;
     let failureType: PriceCheckFailureType = 'EXTRACTION_FAILED';
     let failureReason = 'Price not found in page content';

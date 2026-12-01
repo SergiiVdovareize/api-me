@@ -14,7 +14,9 @@ export class TranscriptionService {
    * Round-robins across indexed keys if multiple exist.
    */
   private getMistralApiKey(): string | undefined {
-    const baseKey = this.configService.get<string>('MISTRAL_API_KEY')?.trim() || process.env.MISTRAL_API_KEY?.trim();
+    const baseKey =
+      this.configService.get<string>('MISTRAL_API_KEY')?.trim() ||
+      process.env.MISTRAL_API_KEY?.trim();
     if (baseKey) return baseKey;
 
     const indexedKeys: string[] = [];
@@ -54,7 +56,9 @@ export class TranscriptionService {
     }
 
     if (mistralApiKey) {
-      const model = this.configService.get<string>('MISTRAL_TRANSCRIBE_MODEL')?.trim() || 'voxtral-mini-transcribe-3';
+      const model =
+        this.configService.get<string>('MISTRAL_TRANSCRIBE_MODEL')?.trim() ||
+        'voxtral-mini-transcribe-3';
       return this.transcribeWithWhisperApi(
         audioBuffer,
         'https://api.mistral.ai/v1/audio/transcriptions',
@@ -88,7 +92,8 @@ export class TranscriptionService {
     mimeType: string
   ): Promise<string> {
     const boundary = '----WebKitFormBoundary' + Math.random().toString(36).substring(2);
-    const filename = mimeType.includes('mp4') || mimeType.includes('m4a') ? 'audio.m4a' : 'audio.ogg';
+    const filename =
+      mimeType.includes('mp4') || mimeType.includes('m4a') ? 'audio.m4a' : 'audio.ogg';
 
     // Construct multipart/form-data manually using Buffer to avoid external dependencies
     const preamble = Buffer.from(

@@ -43,6 +43,7 @@ export class PrismaService extends PrismaClient implements OnModuleDestroy {
   constructor() {
     super();
 
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
     const client = this;
     const logger = this.logger;
 

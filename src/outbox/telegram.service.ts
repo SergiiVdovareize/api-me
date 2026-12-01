@@ -7,7 +7,7 @@ export class TelegramService {
   private readonly defaultChatId = '1252877';
   private readonly maxChunkLength = 4000;
 
-  constructor(private readonly configService: ConfigService) { }
+  constructor(private readonly configService: ConfigService) {}
 
   getBotToken(): string {
     const token = this.configService.get<string>('TELEGRAM_BOT_TOKEN');

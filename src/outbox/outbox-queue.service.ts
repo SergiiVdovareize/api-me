@@ -91,7 +91,7 @@ export class OutboxQueueService {
     // Skip row 0 (header row)
     for (let i = 1; i < rows.length; i++) {
       const rowIndex = i + 1; // 1-indexed in Google Sheets
-      const [timeCol, messageCol, chatCol, modeCol, statusCol] = rows[i] || [];
+      const [, messageCol, chatCol, modeCol, statusCol] = rows[i] || [];
       const message = messageCol ? String(messageCol).trim() : '';
       const chatId = chatCol ? String(chatCol).trim() : undefined;
       const parseMode = modeCol ? String(modeCol).trim() : 'HTML';

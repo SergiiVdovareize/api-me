@@ -24,13 +24,17 @@ export class UakinoParserService {
     if (scrapeDoToken) {
       proxyName = '[Scrape.do] ';
       const maskedKey =
-        scrapeDoToken.length > 6 ? `${scrapeDoToken.slice(0, 4)}...${scrapeDoToken.slice(-2)}` : '***';
+        scrapeDoToken.length > 6
+          ? `${scrapeDoToken.slice(0, 4)}...${scrapeDoToken.slice(-2)}`
+          : '***';
       this.logger.debug(`[Scrape.do] Using key ${maskedKey} to proxy: ${targetUrl}`);
       requestUrl = `https://api.scrape.do/?token=${encodeURIComponent(scrapeDoToken)}&url=${encodeURIComponent(targetUrl)}`;
     } else if (scrapingAntKey) {
       proxyName = '[ScrapingAnt] ';
       const maskedKey =
-        scrapingAntKey.length > 6 ? `${scrapingAntKey.slice(0, 4)}...${scrapingAntKey.slice(-2)}` : '***';
+        scrapingAntKey.length > 6
+          ? `${scrapingAntKey.slice(0, 4)}...${scrapingAntKey.slice(-2)}`
+          : '***';
       this.logger.debug(`[ScrapingAnt] Using key ${maskedKey} to proxy: ${targetUrl}`);
       requestUrl = `https://api.scrapingant.com/v2/general?url=${encodeURIComponent(targetUrl)}&x-api-key=${encodeURIComponent(scrapingAntKey)}`;
     } else {

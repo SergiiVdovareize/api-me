@@ -23,7 +23,9 @@ export class TelegramProjectBoardService {
       this.configService.get<string>('GITHUB_TOKEN')?.trim();
 
     if (!token) {
-      this.logger.warn('GH_PROJECT_TOKEN / GITHUB_TOKEN not configured. Skipping live project item creation.');
+      this.logger.warn(
+        'GH_PROJECT_TOKEN / GITHUB_TOKEN not configured. Skipping live project item creation.'
+      );
       return {
         itemId: 'MOCK_ITEM_ID',
         url: 'https://github.com/users/SergiiVdovareize/projects/4',
@@ -82,7 +84,9 @@ export class TelegramProjectBoardService {
       ? `https://github.com/users/SergiiVdovareize/projects/4?pane=issue&itemId=${databaseId}`
       : `https://github.com/users/SergiiVdovareize/projects/4`;
 
-    this.logger.log(`Created draft item on Project Board ${projectId}: ${itemId} (databaseId: ${databaseId}) ("${title}")`);
+    this.logger.log(
+      `Created draft item on Project Board ${projectId}: ${itemId} (databaseId: ${databaseId}) ("${title}")`
+    );
     return {
       itemId,
       databaseId,

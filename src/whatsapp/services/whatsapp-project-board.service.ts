@@ -21,7 +21,9 @@ export class WhatsappProjectBoardService {
       this.configService.get<string>('GITHUB_TOKEN')?.trim();
 
     if (!token) {
-      this.logger.warn('GH_PROJECT_TOKEN / GITHUB_TOKEN not configured. Skipping live project item creation.');
+      this.logger.warn(
+        'GH_PROJECT_TOKEN / GITHUB_TOKEN not configured. Skipping live project item creation.'
+      );
       return 'MOCK_ITEM_ID';
     }
 

@@ -63,9 +63,9 @@ describe('TelegramController', () => {
     };
 
     it('should throw ForbiddenException if secret token does not match', async () => {
-      await expect(
-        controller.handleWebhook(mockUpdate, 'invalid_secret')
-      ).rejects.toThrow(ForbiddenException);
+      await expect(controller.handleWebhook(mockUpdate, 'invalid_secret')).rejects.toThrow(
+        ForbiddenException
+      );
     });
 
     it('should process webhook when secret token matches', async () => {

@@ -63,7 +63,10 @@ describe('ProxyController', () => {
 
   describe('getProxy', () => {
     it('should call proxyService.handleProxy with req and res on POST', async () => {
-      const req = { method: 'POST', query: { url: 'https://club.uakino.fun/search/' } } as unknown as Request;
+      const req = {
+        method: 'POST',
+        query: { url: 'https://club.uakino.fun/search/' },
+      } as unknown as Request;
       const res = {} as unknown as Response;
 
       await controller.postProxy(req, res);

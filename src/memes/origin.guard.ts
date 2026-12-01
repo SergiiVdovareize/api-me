@@ -46,10 +46,7 @@ export class OriginGuard implements CanActivate {
     const reqOrigin = normalizeOrigin(origin);
     const reqReferer = normalizeOrigin(referer);
 
-    if (
-      (reqOrigin && reqOrigin === targetOrigin) ||
-      (reqReferer && reqReferer === targetOrigin)
-    ) {
+    if ((reqOrigin && reqOrigin === targetOrigin) || (reqReferer && reqReferer === targetOrigin)) {
       return true;
     }
 

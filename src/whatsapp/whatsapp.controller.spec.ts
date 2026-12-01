@@ -59,11 +59,9 @@ describe('WhatsappController', () => {
       });
 
       const payload = { object: 'whatsapp_business_account', entry: [] };
-      const response = await controller.handleWebhook(
-        payload,
-        'sha256=valid_signature',
-        { rawBody: JSON.stringify(payload) } as any
-      );
+      const response = await controller.handleWebhook(payload, 'sha256=valid_signature', {
+        rawBody: JSON.stringify(payload),
+      } as any);
 
       expect(response.status).toBe('ok');
       expect(response.result.processed).toBe(1);

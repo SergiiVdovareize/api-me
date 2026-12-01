@@ -91,7 +91,12 @@ export class ProxyService {
         if (ct) {
           outboundHeaders['Content-Type'] = ct;
         }
-        if (req.body && (typeof req.body === 'object' || typeof req.body === 'string' || Buffer.isBuffer(req.body))) {
+        if (
+          req.body &&
+          (typeof req.body === 'object' ||
+            typeof req.body === 'string' ||
+            Buffer.isBuffer(req.body))
+        ) {
           if (Buffer.isBuffer(req.body) || typeof req.body === 'string') {
             bodyPayload = req.body;
           } else if (typeof req.body === 'object' && Object.keys(req.body).length > 0) {

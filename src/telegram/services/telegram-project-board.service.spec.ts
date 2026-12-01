@@ -15,10 +15,7 @@ describe('TelegramProjectBoardService', () => {
     };
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        TelegramProjectBoardService,
-        { provide: ConfigService, useValue: configService },
-      ],
+      providers: [TelegramProjectBoardService, { provide: ConfigService, useValue: configService }],
     }).compile();
 
     service = module.get<TelegramProjectBoardService>(TelegramProjectBoardService);
@@ -53,7 +50,9 @@ describe('TelegramProjectBoardService', () => {
     const result = await service.createDraftItem('Test Title', 'Test Body');
     expect(result.itemId).toBe('PVTI_123456789');
     expect(result.databaseId).toBe(1001);
-    expect(result.url).toBe('https://github.com/users/SergiiVdovareize/projects/4?pane=issue&itemId=1001');
+    expect(result.url).toBe(
+      'https://github.com/users/SergiiVdovareize/projects/4?pane=issue&itemId=1001'
+    );
     expect(global.fetch).toHaveBeenCalledWith(
       'https://api.github.com/graphql',
       expect.objectContaining({

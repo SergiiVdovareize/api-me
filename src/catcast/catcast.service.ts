@@ -90,6 +90,7 @@ export class CatcastService {
    */
   async verifyAccess(
     dto: VerifyAccessDto | undefined,
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     _clientIp?: string
   ): Promise<VerifyAccessResult> {
     const deviceId = dto?.deviceId;

@@ -1,11 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { Prisma } from '@prisma/client';
-import {
-  PrismaService,
-  isTransientConnectionError,
-  TRANSIENT_ERROR_CODES,
-  MAX_CONNECTION_RETRIES,
-} from './prisma.service';
+import { PrismaService, isTransientConnectionError, TRANSIENT_ERROR_CODES } from './prisma.service';
 
 describe('PrismaService', () => {
   let service: PrismaService;
@@ -33,12 +28,9 @@ describe('PrismaService', () => {
   });
 
   describe('isTransientConnectionError', () => {
-    it.each(TRANSIENT_ERROR_CODES)(
-      'should return true for known transient error code %s',
-      (code) => {
-        expect(isTransientConnectionError({ code })).toBe(true);
-      }
-    );
+    it.each(TRANSIENT_ERROR_CODES)('should return true for known transient error code %s', code => {
+      expect(isTransientConnectionError({ code })).toBe(true);
+    });
 
     it('should return false for non-transient prisma error code (e.g. P2002)', () => {
       expect(isTransientConnectionError({ code: 'P2002' })).toBe(false);
@@ -59,7 +51,7 @@ describe('PrismaService', () => {
       'read ECONNRESET',
       'connect ETIMEDOUT 127.0.0.1',
       'terminating connection due to administrator command',
-    ])('should return true for message containing: %s', (message) => {
+    ])('should return true for message containing: %s', message => {
       expect(isTransientConnectionError(new Error(message))).toBe(true);
     });
 

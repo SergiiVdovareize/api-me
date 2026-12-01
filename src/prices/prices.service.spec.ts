@@ -375,7 +375,9 @@ describe('PricesService', () => {
       };
 
       mockPrisma.priceProduct.findMany.mockResolvedValue([mockProduct]);
-      jest.spyOn(service as any, 'processProductWithLock').mockRejectedValueOnce(new Error('Fatal redis crash'));
+      jest
+        .spyOn(service as any, 'processProductWithLock')
+        .mockRejectedValueOnce(new Error('Fatal redis crash'));
 
       const summary = await service.checkDuePrices();
       expect(summary.failed).toBe(1);

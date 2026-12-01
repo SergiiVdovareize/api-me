@@ -74,7 +74,9 @@ export class WhatsappService {
       return { processed: 0, createdTasks: [] };
     }
 
-    const authorizedNumbersStr = this.configService.get<string>('WHATSAPP_AUTHORIZED_NUMBERS')?.trim();
+    const authorizedNumbersStr = this.configService
+      .get<string>('WHATSAPP_AUTHORIZED_NUMBERS')
+      ?.trim();
     const authorizedNumbers = authorizedNumbersStr
       ? authorizedNumbersStr.split(',').map(n => n.trim().replace(/^\+/, ''))
       : [];
@@ -110,7 +112,9 @@ export class WhatsappService {
             const mimeType = message.audio?.mime_type || message.voice?.mime_type || 'audio/ogg';
 
             if (mediaId) {
-              this.logger.log(`Received voice note from ${sender} (media ID: ${mediaId}). Downloading audio...`);
+              this.logger.log(
+                `Received voice note from ${sender} (media ID: ${mediaId}). Downloading audio...`
+              );
               const audioBuffer = await this.downloadMedia(mediaId);
               this.logger.log(`Audio downloaded (${audioBuffer.length} bytes). Transcribing...`);
               rawContent = await this.transcriptionService.transcribeAudio(audioBuffer, mimeType);
@@ -118,7 +122,9 @@ export class WhatsappService {
           }
 
           if (!rawContent) {
-            this.logger.debug(`No actionable text or audio in message from ${sender}. Type: ${message.type}`);
+            this.logger.debug(
+              `No actionable text or audio in message from ${sender}. Type: ${message.type}`
+            );
             continue;
           }
 
@@ -126,7 +132,10 @@ export class WhatsappService {
           const structured = await this.structureTaskWithLlm(rawContent);
 
           // Create Draft Item on GitHub Project Board #4
-          const itemId = await this.projectBoardService.createDraftItem(structured.title, structured.body);
+          const itemId = await this.projectBoardService.createDraftItem(
+            structured.title,
+            structured.body
+          );
           createdTasks.push({
             title: structured.title,
             itemId,
@@ -172,7 +181,9 @@ You MUST output ONLY a valid JSON object matching this structure:
     try {
       return await this.llmService.callAndParseJSON<StructuredTaskResult>(systemPrompt, userPrompt);
     } catch (err: any) {
-      this.logger.error(`Failed to structure task with LLM: ${err.message}. Using fallback formatting.`);
+      this.logger.error(
+        `Failed to structure task with LLM: ${err.message}. Using fallback formatting.`
+      );
       const firstLine = dictation.split('\n')[0].trim().slice(0, 80);
       return {
         title: firstLine || 'Нова задача',
@@ -227,7 +238,11 @@ You MUST output ONLY a valid JSON object matching this structure:
   /**
    * Sends an outbound text message back to the sender via Meta Graph API.
    */
-  async sendReply(phoneNumberId: string, recipientPhone: string, messageText: string): Promise<void> {
+  async sendReply(
+    phoneNumberId: string,
+    recipientPhone: string,
+    messageText: string
+  ): Promise<void> {
     if (phoneNumberId === '123456123' || recipientPhone === '16315551181') {
       this.logger.log(
         `Skipping WhatsApp outbound reply for Meta test event placeholder (phone ID: ${phoneNumberId}, recipient: ${recipientPhone}).`
@@ -237,7 +252,9 @@ You MUST output ONLY a valid JSON object matching this structure:
 
     const accessToken = this.configService.get<string>('WHATSAPP_ACCESS_TOKEN')?.trim();
     if (!accessToken) {
-      this.logger.warn(`WHATSAPP_ACCESS_TOKEN not configured. Skipping outbound reply to ${recipientPhone}.`);
+      this.logger.warn(
+        `WHATSAPP_ACCESS_TOKEN not configured. Skipping outbound reply to ${recipientPhone}.`
+      );
       return;
     }
 
@@ -262,7 +279,9 @@ You MUST output ONLY a valid JSON object matching this structure:
 
       if (!res.ok) {
         const err = await res.text();
-        this.logger.error(`Failed to send WhatsApp reply to ${recipientPhone} (${res.status}): ${err}`);
+        this.logger.error(
+          `Failed to send WhatsApp reply to ${recipientPhone} (${res.status}): ${err}`
+        );
       } else {
         this.logger.log(`Outbound WhatsApp confirmation sent to ${recipientPhone}`);
       }
