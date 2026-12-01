@@ -859,7 +859,9 @@ export class TelegramService implements OnModuleInit {
         .map(part => escapeHtml(String(part).trim()));
       const platform = escapeHtml(dev.platform || 'unknown');
       const devId = dev.deviceId || '';
-      const deviceIdShort = escapeHtml(devId.length > 22 ? devId.slice(0, 20) + '...' : devId);
+      const deviceIdShort = escapeHtml(
+        devId.length > 20 ? `${devId.slice(0, 10)}...${devId.slice(-6)}` : devId
+      );
       const location = [dev.city, dev.country].filter(Boolean).join(', ');
       const syncStr = dev.syncLastSeenAt
         ? new Date(dev.syncLastSeenAt).toLocaleString('uk-UA', {
@@ -876,17 +878,17 @@ export class TelegramService implements OnModuleInit {
       if (syncStr || location) {
         const syncPart = syncStr ? `Остання синхр.: ${syncStr}` : 'Не синхронізувався';
         const locPart = location ? ` • ${escapeHtml(location)}` : '';
-        text += `   🔄 <i>${syncPart}${locPart}</i>\n`;
+        text += `   <i>${syncPart}${locPart}</i>\n`;
       }
       text += `   <i>Схвалено: ${new Date(dev.createdAt).toLocaleDateString('uk-UA')}</i>\n\n`;
 
       keyboardRows.push([
         {
-          text: `✏️ Імʼя #${dev.id}`,
+          text: `✏️ Імʼя #${idx + 1}`,
           callback_data: `catcast_dev_rename:${dev.id}`,
         },
         {
-          text: `🚫 Відкликати #${dev.id}`,
+          text: `🚫 Відкликати #${idx + 1}`,
           callback_data: `catcast_dev_revoke:${dev.id}`,
         },
       ]);

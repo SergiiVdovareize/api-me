@@ -450,7 +450,7 @@ export class CatcastService {
     if (!this.prisma) return [];
     return this.prisma.catcastDevice.findMany({
       where: { isAllowed: true },
-      orderBy: { updatedAt: 'desc' },
+      orderBy: { id: 'asc' },
     });
   }
 
