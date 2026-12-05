@@ -70,12 +70,8 @@ export class PrismaService extends PrismaClient implements OnModuleDestroy {
                   `[PrismaService] Transient connection error (${errorCode}) on ${model || 'query'}.${operation}: ${errorMessage}. Retrying attempt ${attempt}/${MAX_CONNECTION_RETRIES}...`
                 );
 
-                try {
-                  await client.$disconnect();
-                } catch {
-                  // ignore disconnect failure during cleanup
-                }
-
+                // Do not $disconnect() here: the client is shared, and disconnecting kills every
+                // in-flight interactive transaction ("Transaction not found"). Prisma reconnects lazily.
                 await new Promise(resolve => setTimeout(resolve, RETRY_BASE_DELAY_MS * attempt));
                 continue;
               }
