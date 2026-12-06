@@ -11,6 +11,7 @@ describe('TranscriptionService (Telegram)', () => {
       get: jest.fn(),
     } as any;
     service = new TranscriptionService(configService);
+    jest.spyOn(service as any, 'sleep').mockResolvedValue(undefined);
     jest.clearAllMocks();
   });
 
@@ -184,6 +185,32 @@ describe('TranscriptionService (Telegram)', () => {
     await expect(service.transcribeAudio(Buffer.from('audio-bytes'))).rejects.toThrow(
       'Audio transcription API failed: HTTP 429'
     );
-    expect(global.fetch).toHaveBeenCalledTimes(2);
+    // 2 providers x 3 passes, with a pause between passes
+    expect(global.fetch).toHaveBeenCalledTimes(6);
+    expect((service as any).sleep).toHaveBeenCalledTimes(2);
+  });
+
+  it('should succeed on a later pass after a rate limit pause', async () => {
+    (configService.get as jest.Mock).mockImplementation((key: string) => {
+      if (key === 'MISTRAL_API_KEY') return 'mistral-key';
+      return undefined;
+    });
+
+    global.fetch = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+        headers: { get: () => '2' },
+        text: jest.fn().mockResolvedValue('rate limited'),
+      } as any)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: jest.fn().mockResolvedValueOnce({ text: 'second pass ok' }),
+      } as any);
+
+    const result = await service.transcribeAudio(Buffer.from('audio-bytes'));
+    expect(result).toBe('second pass ok');
+    expect((service as any).sleep).toHaveBeenCalledWith(2000);
   });
 });

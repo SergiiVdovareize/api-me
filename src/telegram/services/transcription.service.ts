@@ -1,6 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
+const MAX_RATE_LIMIT_PASSES = 3;
+const RATE_LIMIT_BASE_DELAY_MS = 1500;
+const MAX_RATE_LIMIT_DELAY_MS = 6000;
+
 @Injectable()
 export class TranscriptionService {
   private readonly logger = new Logger(TranscriptionService.name);
@@ -94,44 +98,73 @@ export class TranscriptionService {
     const extension = mimeType.includes('mp4') || mimeType.includes('m4a') ? 'm4a' : 'ogg';
     const blob = new Blob([new Uint8Array(audioBuffer)], { type: mimeType });
 
-    // Try providers in order; on rate limit (429), server error or network failure fall back to the next one
+    // Try providers in order; on rate limit (429), server error or network failure fall back to the
+    // next one. If every provider was rate limited, wait (Retry-After or a short backoff) and retry:
+    // free tiers usually limit per second/minute, so a brief pause often lets the next pass succeed.
     let lastError: Error | undefined;
-    for (const provider of providers) {
-      const formData = new FormData();
-      formData.append('file', blob, `voice_memo.${extension}`);
-      formData.append('model', provider.model);
+    for (let pass = 0; pass < MAX_RATE_LIMIT_PASSES; pass++) {
+      let rateLimited = 0;
+      let retryAfterMs = 0;
 
-      this.logger.log(`Transcribing audio via ${provider.name} (${provider.model})...`);
+      for (const provider of providers) {
+        const formData = new FormData();
+        formData.append('file', blob, `voice_memo.${extension}`);
+        formData.append('model', provider.model);
 
-      let res: Response;
-      try {
-        res = await fetch(provider.url, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${provider.key}` },
-          body: formData,
-        });
-      } catch (err: any) {
-        this.logger.warn(`${provider.name} transcription network error: ${err.message}`);
-        lastError = new Error(`Audio transcription API failed: ${err.message}`);
-        continue;
-      }
+        this.logger.log(`Transcribing audio via ${provider.name} (${provider.model})...`);
 
-      if (!res.ok) {
-        const err = await res.text();
-        this.logger.error(`Transcription request failed (${res.status}): ${err}`);
-        lastError = new Error(`Audio transcription API failed: HTTP ${res.status}`);
-        if (res.status === 429 || res.status >= 500 || res.status === 401 || res.status === 403) {
+        let res: Response;
+        try {
+          res = await fetch(provider.url, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${provider.key}` },
+            body: formData,
+          });
+        } catch (err: any) {
+          this.logger.warn(`${provider.name} transcription network error: ${err.message}`);
+          lastError = new Error(`Audio transcription API failed: ${err.message}`);
           continue;
         }
-        throw lastError;
+
+        if (!res.ok) {
+          const err = await res.text();
+          this.logger.error(`Transcription request failed (${res.status}): ${err}`);
+          lastError = new Error(`Audio transcription API failed: HTTP ${res.status}`);
+          if (res.status === 429) {
+            rateLimited++;
+            const retryAfter = Number(res.headers?.get?.('retry-after'));
+            if (Number.isFinite(retryAfter) && retryAfter > 0) {
+              retryAfterMs = Math.max(retryAfterMs, retryAfter * 1000);
+            }
+            continue;
+          }
+          if (res.status >= 500 || res.status === 401 || res.status === 403) {
+            continue;
+          }
+          throw lastError;
+        }
+
+        const data = (await res.json()) as { text?: string };
+        const transcription = data.text?.trim() || '';
+        this.logger.log(`Audio transcribed successfully (${transcription.length} chars).`);
+        return transcription;
       }
 
-      const data = (await res.json()) as { text?: string };
-      const transcription = data.text?.trim() || '';
-      this.logger.log(`Audio transcribed successfully (${transcription.length} chars).`);
-      return transcription;
+      const allRateLimited = rateLimited > 0 && rateLimited === providers.length;
+      if (!allRateLimited || pass === MAX_RATE_LIMIT_PASSES - 1) break;
+
+      const delayMs = Math.min(
+        retryAfterMs || RATE_LIMIT_BASE_DELAY_MS * (pass + 1),
+        MAX_RATE_LIMIT_DELAY_MS
+      );
+      this.logger.warn(`All transcription providers rate limited. Retrying in ${delayMs}ms...`);
+      await this.sleep(delayMs);
     }
 
     throw lastError ?? new Error('Audio transcription API failed: no provider available');
+  }
+
+  protected sleep(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));
   }
 }
