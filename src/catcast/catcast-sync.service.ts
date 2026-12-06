@@ -9,6 +9,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'crypto';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../models/prisma/prisma.service';
 import { RedisReader } from '../common/helpers/redisReader';
 import { CATCAST_SYNC_CONSTANTS } from './catcast-sync.constants';
@@ -742,7 +743,12 @@ export class CatcastSyncService {
             ? (h.watchedEpisodes as Record<string, number>)
             : {},
         voice: h.voice,
+        providers: Array.isArray(h.providers) ? h.providers : undefined,
+        year: h.year ?? null,
+        type: h.type ?? null,
+        imdb: h.imdb ?? null,
         ts: Number(h.ts),
+        deletedAt: h.deletedAt !== null && h.deletedAt !== undefined ? Number(h.deletedAt) : null,
       }));
       await this.mergeHistoryBatch(
         tx,
@@ -766,20 +772,30 @@ export class CatcastSyncService {
         title: f.title,
         orig: f.orig,
         poster: f.poster,
+        providers: Array.isArray(f.providers) ? f.providers : undefined,
+        year: f.year ?? null,
+        type: f.type ?? null,
+        imdb: f.imdb ?? null,
         ts: Number(f.ts),
         deletedAt: f.deletedAt !== null ? Number(f.deletedAt) : null,
       }));
       await this.mergeFavoritesBatch(tx, targetProfileId, favoriteDtos, serverNow, clampTs);
     }
 
-    // 4. Merge searchHistory
+    // 4. Merge searchHistory & settings
+    const profileMergeUpdates: Record<string, any> = {};
     if (Number(sourceProfile.searchUpdatedAt) > Number(targetProfile.searchUpdatedAt)) {
+      profileMergeUpdates.searchQueries = sourceProfile.searchQueries;
+      profileMergeUpdates.searchUpdatedAt = sourceProfile.searchUpdatedAt;
+    }
+    if (Number(sourceProfile.settingsUpdatedAt) > Number(targetProfile.settingsUpdatedAt)) {
+      profileMergeUpdates.settings = sourceProfile.settings;
+      profileMergeUpdates.settingsUpdatedAt = sourceProfile.settingsUpdatedAt;
+    }
+    if (Object.keys(profileMergeUpdates).length > 0) {
       await tx.catcastProfile.update({
         where: { id: targetProfileId },
-        data: {
-          searchQueries: sourceProfile.searchQueries,
-          searchUpdatedAt: sourceProfile.searchUpdatedAt,
-        },
+        data: profileMergeUpdates,
       });
     }
 
@@ -929,6 +945,72 @@ export class CatcastSyncService {
     return String(value).slice(0, maxLen);
   }
 
+  private sanitizeMetaScalar(value: unknown, maxLen: number): string | null | undefined {
+    if (value === undefined) return undefined;
+    if (value === null) return null;
+    if (typeof value === 'number') {
+      return Number.isFinite(value) ? String(value).slice(0, maxLen) : null;
+    }
+    if (typeof value === 'string') {
+      return value.trim().slice(0, maxLen) || null;
+    }
+    return undefined;
+  }
+
+  private sanitizeProviders(
+    raw: unknown
+  ): Array<{ id: string; url: string; title?: string }> | null | undefined {
+    if (raw === undefined) return undefined;
+    if (raw === null) return null;
+    if (!Array.isArray(raw)) return undefined;
+
+    const result: Array<{ id: string; url: string; title?: string }> = [];
+    for (const entry of raw) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const id = typeof rec.id === 'string' ? rec.id.trim().slice(0, 64) : '';
+      const url = typeof rec.url === 'string' ? rec.url.trim().slice(0, 512) : '';
+      if (!id || !url) continue;
+      const title =
+        typeof rec.title === 'string' && rec.title.trim()
+          ? rec.title.trim().slice(0, 128)
+          : undefined;
+      result.push(title ? { id, url, title } : { id, url });
+      if (result.length >= 30) break;
+    }
+    return result;
+  }
+
+  private toNullableJsonInput(
+    val: Array<{ id: string; url: string; title?: string }> | null | undefined
+  ): Prisma.InputJsonValue | typeof Prisma.DbNull | undefined {
+    if (val === undefined) return undefined;
+    if (val === null) return Prisma.DbNull;
+    return val as unknown as Prisma.InputJsonValue;
+  }
+
+  private sanitizeSettingsData(raw: unknown): Record<string, unknown> {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const result: Record<string, unknown> = {};
+    let count = 0;
+    for (const [rawKey, val] of Object.entries(raw as Record<string, unknown>)) {
+      const key = rawKey.trim().slice(0, 64);
+      if (!key) continue;
+      if (typeof val === 'boolean' || val === null) {
+        result[key] = val;
+      } else if (typeof val === 'number' && Number.isFinite(val)) {
+        result[key] = val;
+      } else if (typeof val === 'string') {
+        result[key] = val.slice(0, 512);
+      } else {
+        continue;
+      }
+      count++;
+      if (count >= 100) break;
+    }
+    return result;
+  }
+
   async push(ctx: CatcastSyncContext, dto: SyncPushDto, meta?: RequestDeviceMetadata) {
     this.syncDeviceMetadataInBackground(ctx, meta);
     if (dto.history && dto.history.length > CATCAST_SYNC_CONSTANTS.HISTORY_LIMIT) {
@@ -1014,6 +1096,25 @@ export class CatcastSyncService {
           }
         }
 
+        if (
+          dto.settings &&
+          dto.settings.data &&
+          typeof dto.settings.data === 'object' &&
+          !Array.isArray(dto.settings.data)
+        ) {
+          const incomingSettingsTs = clampTs(this.parseNonNegativeInt(dto.settings.updatedAt, 0));
+          if (incomingSettingsTs > Number(profile.settingsUpdatedAt)) {
+            const cleanSettings = this.sanitizeSettingsData(dto.settings.data);
+            await tx.catcastProfile.update({
+              where: { id: ctx.profileId },
+              data: {
+                settings: cleanSettings as Prisma.InputJsonValue,
+                settingsUpdatedAt: BigInt(incomingSettingsTs),
+              },
+            });
+          }
+        }
+
         return { serverTs: serverNow };
       },
       { maxWait: 5000, timeout: 15000 }
@@ -1030,29 +1131,42 @@ export class CatcastSyncService {
   ): Promise<void> {
     const validItems = items
       .filter(item => item && typeof item.mediaKey === 'string' && item.mediaKey.trim() !== '')
-      .map(item => ({
-        ...item,
-        mediaKey: item.mediaKey.trim().slice(0, 256),
-        url: this.clampStr(item.url, 512),
-        canonicalId: this.clampStr(item.canonicalId, 128),
-        title: this.clampStr(item.title, 512),
-        orig: this.clampStr(item.orig, 512),
-        poster: this.clampStr(item.poster, 1024),
-        season: this.parseOptionalInt(item.season, 0, 10000),
-        episode: this.parseOptionalInt(item.episode, 0, 100000),
-        episodeName: this.clampStr(item.episodeName, 256),
-        currentTime:
-          item.currentTime !== undefined
-            ? this.parseNonNegativeInt(item.currentTime, 0)
-            : undefined,
-        duration:
-          item.duration !== undefined ? this.parseNonNegativeInt(item.duration, 0) : undefined,
-        completed: item.completed !== undefined ? Boolean(item.completed) : undefined,
-        voice: this.clampStr(item.voice, 256),
-        clampedTs: clampTs(this.parseNonNegativeInt(item.ts, 0)),
-        sanitizedWatched: this.sanitizeWatchedEpisodes(item.watchedEpisodes, clampTs),
-      }))
-      .filter(item => item.clampedTs > effectiveClearedTs);
+      .map(item => {
+        const clampedTs = clampTs(this.parseNonNegativeInt(item.ts, 0));
+        const rawDeletedAt =
+          item.deletedAt !== undefined && item.deletedAt !== null
+            ? this.parseNonNegativeInt(item.deletedAt, 0)
+            : 0;
+        const clampedDeletedAt = rawDeletedAt > 0 ? clampTs(rawDeletedAt) : null;
+        return {
+          ...item,
+          mediaKey: item.mediaKey.trim().slice(0, 256),
+          url: this.clampStr(item.url, 512),
+          canonicalId: this.clampStr(item.canonicalId, 128),
+          title: this.clampStr(item.title, 512),
+          orig: this.clampStr(item.orig, 512),
+          poster: this.clampStr(item.poster, 1024),
+          season: this.parseOptionalInt(item.season, 0, 10000),
+          episode: this.parseOptionalInt(item.episode, 0, 100000),
+          episodeName: this.clampStr(item.episodeName, 256),
+          currentTime:
+            item.currentTime !== undefined
+              ? this.parseNonNegativeInt(item.currentTime, 0)
+              : undefined,
+          duration:
+            item.duration !== undefined ? this.parseNonNegativeInt(item.duration, 0) : undefined,
+          completed: item.completed !== undefined ? Boolean(item.completed) : undefined,
+          voice: this.clampStr(item.voice, 256),
+          providers: this.sanitizeProviders(item.providers),
+          year: this.sanitizeMetaScalar(item.year, 16),
+          type: this.sanitizeMetaScalar(item.type, 32),
+          imdb: this.sanitizeMetaScalar(item.imdb, 32),
+          clampedTs,
+          clampedDeletedAt,
+          sanitizedWatched: this.sanitizeWatchedEpisodes(item.watchedEpisodes, clampTs),
+        };
+      })
+      .filter(item => Math.max(item.clampedTs, item.clampedDeletedAt ?? 0) > effectiveClearedTs);
 
     if (validItems.length === 0) return;
 
@@ -1065,6 +1179,10 @@ export class CatcastSyncService {
     const toUpdate = new Map<number, any>();
 
     for (const item of validItems) {
+      const incomingIsDelete =
+        item.clampedDeletedAt !== null && item.clampedDeletedAt >= item.clampedTs;
+      const incomingActionTs = Math.max(item.clampedTs, item.clampedDeletedAt ?? 0);
+
       const existing = existingMap.get(item.mediaKey);
       if (!existing) {
         const pendingCreate = toCreate.get(item.mediaKey);
@@ -1085,7 +1203,14 @@ export class CatcastSyncService {
             completed: item.completed ?? false,
             watchedEpisodes: item.sanitizedWatched,
             voice: item.voice ?? '',
+            ...(item.providers !== undefined
+              ? { providers: this.toNullableJsonInput(item.providers) }
+              : {}),
+            year: item.year ?? null,
+            type: item.type ?? null,
+            imdb: item.imdb ?? null,
             ts: BigInt(item.clampedTs),
+            deletedAt: incomingIsDelete ? BigInt(item.clampedDeletedAt!) : null,
             updatedOnServerAt: BigInt(serverNow),
           });
         } else {
@@ -1093,7 +1218,11 @@ export class CatcastSyncService {
             pendingCreate.watchedEpisodes,
             item.sanitizedWatched
           );
-          if (item.clampedTs > Number(pendingCreate.ts)) {
+          const pendingActionTs = Math.max(
+            Number(pendingCreate.ts),
+            pendingCreate.deletedAt ? Number(pendingCreate.deletedAt) : 0
+          );
+          if (incomingActionTs > pendingActionTs) {
             toCreate.set(item.mediaKey, {
               ...pendingCreate,
               url: item.url ?? pendingCreate.url,
@@ -1108,26 +1237,54 @@ export class CatcastSyncService {
               duration: item.duration ?? pendingCreate.duration,
               completed: item.completed ?? pendingCreate.completed,
               voice: item.voice ?? pendingCreate.voice,
-              ts: BigInt(item.clampedTs),
+              ...(item.providers !== undefined
+                ? { providers: this.toNullableJsonInput(item.providers) }
+                : {}),
+              year: item.year !== undefined ? item.year : pendingCreate.year,
+              type: item.type !== undefined ? item.type : pendingCreate.type,
+              imdb: item.imdb !== undefined ? item.imdb : pendingCreate.imdb,
+              ts: BigInt(
+                incomingIsDelete
+                  ? Math.max(item.clampedTs, Number(pendingCreate.ts))
+                  : item.clampedTs
+              ),
+              deletedAt: incomingIsDelete ? BigInt(item.clampedDeletedAt!) : null,
               watchedEpisodes: merged,
             });
-          } else {
+          } else if (!pendingCreate.deletedAt) {
             pendingCreate.watchedEpisodes = merged;
           }
         }
         continue;
       }
 
+      const existingTs = Number(existing.ts);
+      const existingDeletedAt =
+        existing.deletedAt !== null && existing.deletedAt !== undefined
+          ? Number(existing.deletedAt)
+          : null;
+
+      const isDelete =
+        incomingIsDelete &&
+        item.clampedDeletedAt! >= existingTs &&
+        (existingDeletedAt === null || item.clampedDeletedAt! > existingDeletedAt);
+      const isRewatchAfterDelete =
+        existingDeletedAt !== null && !incomingIsDelete && item.clampedTs > existingDeletedAt;
+      const isNormalUpdate =
+        existingDeletedAt === null && !incomingIsDelete && item.clampedTs > existingTs;
+      const isNewer = isDelete || isRewatchAfterDelete || isNormalUpdate;
+
       const { merged: mergedWatched, changed: watchedChanged } = this.mergeWatchedEpisodes(
         existing.watchedEpisodes,
         item.sanitizedWatched
       );
 
-      const isNewer = item.clampedTs > Number(existing.ts);
-      if (!isNewer && !watchedChanged) {
+      // Do not revive or mutate a deleted entry with stale episode-map merges
+      if (!isNewer && (existingDeletedAt !== null || !watchedChanged)) {
         continue;
       }
 
+      const nextDeletedAt = isDelete ? BigInt(item.clampedDeletedAt!) : null;
       const nextData = isNewer
         ? {
             url: item.url ?? existing.url,
@@ -1142,7 +1299,14 @@ export class CatcastSyncService {
             duration: item.duration ?? existing.duration,
             completed: item.completed ?? existing.completed,
             voice: item.voice ?? existing.voice,
-            ts: BigInt(item.clampedTs),
+            ...(item.providers !== undefined
+              ? { providers: this.toNullableJsonInput(item.providers) }
+              : {}),
+            year: item.year !== undefined ? item.year : existing.year,
+            type: item.type !== undefined ? item.type : existing.type,
+            imdb: item.imdb !== undefined ? item.imdb : existing.imdb,
+            ts: BigInt(isDelete ? Math.max(item.clampedTs, existingTs) : item.clampedTs),
+            deletedAt: nextDeletedAt,
             watchedEpisodes: mergedWatched,
           }
         : {
@@ -1163,13 +1327,28 @@ export class CatcastSyncService {
         duration: existing.duration,
         completed: existing.completed,
         voice: existing.voice,
-        ts: Number(existing.ts),
+        providers: existing.providers ?? null,
+        year: existing.year ?? null,
+        type: existing.type ?? null,
+        imdb: existing.imdb ?? null,
+        ts: existingTs,
+        deletedAt: existingDeletedAt,
         watchedEpisodes: existing.watchedEpisodes,
       };
       const nextComparable = {
         ...prevComparable,
         ...nextData,
-        ts: isNewer ? item.clampedTs : Number(existing.ts),
+        providers: item.providers !== undefined ? item.providers : (existing.providers ?? null),
+        ts: isNewer
+          ? isDelete
+            ? Math.max(item.clampedTs, existingTs)
+            : item.clampedTs
+          : existingTs,
+        deletedAt: isNewer
+          ? nextDeletedAt !== null
+            ? Number(nextDeletedAt)
+            : null
+          : existingDeletedAt,
       };
 
       if (this.hashObject(prevComparable) === this.hashObject(nextComparable)) {
@@ -1199,9 +1378,9 @@ export class CatcastSyncService {
       );
     }
 
-    // Trim history to max 200 newest items
+    // Trim active history to max 200 newest items
     const overflow = await tx.catcastSyncHistory.findMany({
-      where: { profileId },
+      where: { profileId, deletedAt: null },
       orderBy: [{ ts: 'desc' }, { id: 'desc' }],
       skip: CATCAST_SYNC_CONSTANTS.HISTORY_LIMIT,
       select: { id: true },
@@ -1234,6 +1413,10 @@ export class CatcastSyncService {
       const clampedDeletedAt =
         item.deletedAt !== undefined && item.deletedAt !== null ? clampTs(item.deletedAt) : null;
       const incomingActionTs = Math.max(clampedTs, clampedDeletedAt ?? 0);
+      const providers = this.sanitizeProviders(item.providers);
+      const year = this.sanitizeMetaScalar(item.year, 16);
+      const type = this.sanitizeMetaScalar(item.type, 32);
+      const imdb = this.sanitizeMetaScalar(item.imdb, 32);
 
       const existing = existingMap.get(item.mediaKey);
       if (!existing) {
@@ -1253,6 +1436,10 @@ export class CatcastSyncService {
             title: item.title ?? '',
             orig: item.orig ?? '',
             poster: item.poster ?? '',
+            ...(providers !== undefined ? { providers: this.toNullableJsonInput(providers) } : {}),
+            year: year ?? null,
+            type: type ?? null,
+            imdb: imdb ?? null,
             ts: BigInt(clampedTs),
             deletedAt: clampedDeletedAt !== null ? BigInt(clampedDeletedAt) : null,
             updatedOnServerAt: BigInt(serverNow),
@@ -1276,6 +1463,10 @@ export class CatcastSyncService {
         title: item.title ?? existing.title,
         orig: item.orig ?? existing.orig,
         poster: item.poster ?? existing.poster,
+        ...(providers !== undefined ? { providers: this.toNullableJsonInput(providers) } : {}),
+        year: year !== undefined ? year : existing.year,
+        type: type !== undefined ? type : existing.type,
+        imdb: imdb !== undefined ? imdb : existing.imdb,
         ts: BigInt(clampedTs),
         deletedAt: clampedDeletedAt !== null ? BigInt(clampedDeletedAt) : null,
         updatedOnServerAt: BigInt(serverNow),
@@ -1326,7 +1517,7 @@ export class CatcastSyncService {
       this.prisma.catcastSyncHistory.findMany({
         where: {
           profileId: ctx.profileId,
-          ...(since > 0 ? { updatedOnServerAt: { gt: BigInt(since) } } : {}),
+          ...(since > 0 ? { updatedOnServerAt: { gt: BigInt(since) } } : { deletedAt: null }),
         },
         orderBy: { ts: 'desc' },
       }),
@@ -1356,6 +1547,10 @@ export class CatcastSyncService {
     const searchUpdatedAt = Number(profile.searchUpdatedAt);
     const includeSearch = since === 0 || searchUpdatedAt > since;
 
+    const settingsUpdatedAt = Number(profile.settingsUpdatedAt ?? 0);
+    const includeSettings = since === 0 || settingsUpdatedAt > since;
+    if (settingsUpdatedAt > maxUpdated) maxUpdated = settingsUpdatedAt;
+
     return {
       serverTs: maxUpdated,
       historyClearedTs: Number(profile.historyClearedTs),
@@ -1374,7 +1569,12 @@ export class CatcastSyncService {
         completed: h.completed,
         watchedEpisodes: h.watchedEpisodes,
         voice: h.voice,
+        providers: h.providers ?? null,
+        year: h.year ?? null,
+        type: h.type ?? null,
+        imdb: h.imdb ?? null,
         ts: Number(h.ts),
+        deletedAt: h.deletedAt !== null && h.deletedAt !== undefined ? Number(h.deletedAt) : null,
       })),
       favorites: favoriteRows.map(f => ({
         mediaKey: f.mediaKey,
@@ -1383,6 +1583,10 @@ export class CatcastSyncService {
         title: f.title,
         orig: f.orig,
         poster: f.poster,
+        providers: f.providers ?? null,
+        year: f.year ?? null,
+        type: f.type ?? null,
+        imdb: f.imdb ?? null,
         ts: Number(f.ts),
         deletedAt: f.deletedAt !== null ? Number(f.deletedAt) : null,
       })),
@@ -1391,6 +1595,19 @@ export class CatcastSyncService {
             searchHistory: {
               queries: Array.isArray(profile.searchQueries) ? profile.searchQueries : [],
               updatedAt: searchUpdatedAt,
+            },
+          }
+        : {}),
+      ...(includeSettings
+        ? {
+            settings: {
+              data:
+                profile.settings &&
+                typeof profile.settings === 'object' &&
+                !Array.isArray(profile.settings)
+                  ? profile.settings
+                  : {},
+              updatedAt: settingsUpdatedAt,
             },
           }
         : {}),
@@ -1406,11 +1623,18 @@ export class CatcastSyncService {
       now - CATCAST_SYNC_CONSTANTS.ORPHAN_PROFILE_RETENTION_DAYS * 24 * 60 * 60 * 1000
     );
 
-    const deletedTombstones = await this.prisma.catcastSyncFavorite.deleteMany({
-      where: {
-        deletedAt: { not: null, lt: tombstoneCutoff },
-      },
-    });
+    const [deletedFavoriteTombstones, deletedHistoryTombstones] = await Promise.all([
+      this.prisma.catcastSyncFavorite.deleteMany({
+        where: {
+          deletedAt: { not: null, lt: tombstoneCutoff },
+        },
+      }),
+      this.prisma.catcastSyncHistory.deleteMany({
+        where: {
+          deletedAt: { not: null, lt: tombstoneCutoff },
+        },
+      }),
+    ]);
 
     const deletedOrphanProfiles = await this.prisma.catcastProfile.deleteMany({
       where: {
@@ -1420,7 +1644,7 @@ export class CatcastSyncService {
     });
 
     return {
-      deletedTombstones: deletedTombstones.count,
+      deletedTombstones: deletedFavoriteTombstones.count + deletedHistoryTombstones.count,
       deletedOrphanProfiles: deletedOrphanProfiles.count,
     };
   }

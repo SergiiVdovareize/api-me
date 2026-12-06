@@ -105,6 +105,23 @@ export class PairAcceptDto {
   accept: boolean;
 }
 
+export class SyncProviderItemDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  id: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(512)
+  url: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  title?: string;
+}
+
 export class SyncHistoryItemDto {
   @IsString()
   @IsNotEmpty()
@@ -178,9 +195,31 @@ export class SyncHistoryItemDto {
   @MaxLength(256)
   voice?: string;
 
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(30)
+  @ValidateNested({ each: true })
+  providers?: SyncProviderItemDto[] | null;
+
+  @IsOptional()
+  year?: string | number | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  type?: string | null;
+
+  @IsOptional()
+  imdb?: string | number | null;
+
   @IsInt()
   @Min(0)
   ts: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  deletedAt?: number | null;
 }
 
 export class SyncFavoriteItemDto {
@@ -214,6 +253,23 @@ export class SyncFavoriteItemDto {
   @MaxLength(1024)
   poster?: string;
 
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(30)
+  @ValidateNested({ each: true })
+  providers?: SyncProviderItemDto[] | null;
+
+  @IsOptional()
+  year?: string | number | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  type?: string | null;
+
+  @IsOptional()
+  imdb?: string | number | null;
+
   @IsInt()
   @Min(0)
   ts: number;
@@ -230,6 +286,15 @@ export class SyncSearchHistoryDto {
   @IsString({ each: true })
   @MaxLength(100, { each: true })
   queries: string[];
+
+  @IsInt()
+  @Min(0)
+  updatedAt: number;
+}
+
+export class SyncSettingsDto {
+  @IsObject()
+  data: Record<string, any>;
 
   @IsInt()
   @Min(0)
@@ -257,6 +322,10 @@ export class SyncPushDto {
   @IsOptional()
   @ValidateNested()
   searchHistory?: SyncSearchHistoryDto;
+
+  @IsOptional()
+  @ValidateNested()
+  settings?: SyncSettingsDto;
 }
 
 export class UnlinkDeviceQueryDto {

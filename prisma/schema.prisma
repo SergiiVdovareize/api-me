@@ -150,15 +150,17 @@ model PriceProduct {
 }
 
 model CatcastProfile {
-  id               String                @id @default(cuid()) @db.VarChar(64)
-  historyClearedTs BigInt                @default(0)
-  searchQueries    Json                  @default("[]")
-  searchUpdatedAt  BigInt                @default(0)
-  createdAt        DateTime              @default(now())
-  updatedAt        DateTime              @updatedAt
-  devices          CatcastDevice[]
-  history          CatcastSyncHistory[]
-  favorites        CatcastSyncFavorite[]
+  id                String                @id @default(cuid()) @db.VarChar(64)
+  historyClearedTs  BigInt                @default(0)
+  searchQueries     Json                  @default("[]")
+  searchUpdatedAt   BigInt                @default(0)
+  settings          Json                  @default("{}")
+  settingsUpdatedAt BigInt                @default(0)
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+  devices           CatcastDevice[]
+  history           CatcastSyncHistory[]
+  favorites         CatcastSyncFavorite[]
 }
 
 model CatcastDevice {
@@ -202,7 +204,12 @@ model CatcastSyncHistory {
   completed         Boolean        @default(false)
   watchedEpisodes   Json           @default("{}")
   voice             String         @default("") @db.VarChar(256)
+  providers         Json?
+  year              String?        @db.VarChar(16)
+  type              String?        @db.VarChar(32)
+  imdb              String?        @db.VarChar(32)
   ts                BigInt
+  deletedAt         BigInt?
   updatedOnServerAt BigInt
 
   @@unique([profileId, mediaKey])
@@ -220,6 +227,10 @@ model CatcastSyncFavorite {
   title             String         @default("") @db.VarChar(512)
   orig              String         @default("") @db.VarChar(512)
   poster            String         @default("") @db.VarChar(1024)
+  providers         Json?
+  year              String?        @db.VarChar(16)
+  type              String?        @db.VarChar(32)
+  imdb              String?        @db.VarChar(32)
   ts                BigInt
   deletedAt         BigInt?
   updatedOnServerAt BigInt

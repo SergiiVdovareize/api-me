@@ -931,15 +931,254 @@ describe('CatcastSyncService', () => {
         })
       );
     });
+
+    it('supports per-item tombstones on history (save, pull since, clear on rewatch)', async () => {
+      mockPrisma.catcastProfile.findUnique.mockResolvedValue({
+        id: 'prof-a',
+        historyClearedTs: BigInt(0),
+        searchQueries: [],
+        searchUpdatedAt: BigInt(0),
+        settings: {},
+        settingsUpdatedAt: BigInt(0),
+      });
+      mockPrisma.catcastSyncHistory.findMany
+        .mockResolvedValueOnce([
+          {
+            id: 21,
+            mediaKey: '/films/to-delete',
+            url: '/films/to-delete',
+            canonicalId: '21',
+            title: 'Delete Me',
+            orig: '',
+            poster: '',
+            season: null,
+            episode: null,
+            episodeName: '',
+            currentTime: 10,
+            duration: 100,
+            completed: false,
+            watchedEpisodes: {},
+            voice: '',
+            providers: null,
+            year: null,
+            type: null,
+            imdb: null,
+            ts: BigInt(1000),
+            deletedAt: null,
+          },
+          {
+            id: 22,
+            mediaKey: '/films/rewatch',
+            url: '/films/rewatch',
+            canonicalId: '22',
+            title: 'Rewatch Me',
+            orig: '',
+            poster: '',
+            season: null,
+            episode: null,
+            episodeName: '',
+            currentTime: 0,
+            duration: 100,
+            completed: false,
+            watchedEpisodes: {},
+            voice: '',
+            providers: null,
+            year: null,
+            type: null,
+            imdb: null,
+            ts: BigInt(1000),
+            deletedAt: BigInt(2000),
+          },
+        ])
+        .mockResolvedValueOnce([]); // overflow
+      mockPrisma.catcastSyncHistory.update.mockResolvedValue({});
+
+      await service.push(ctxA, {
+        history: [
+          { mediaKey: '/films/to-delete', title: 'Delete Me', ts: 1000, deletedAt: 2500 },
+          { mediaKey: '/films/rewatch', title: 'Rewatch Me', ts: 3000, deletedAt: null },
+        ],
+      });
+
+      expect(mockPrisma.catcastSyncHistory.update).toHaveBeenCalledWith({
+        where: { id: 21 },
+        data: expect.objectContaining({
+          deletedAt: BigInt(2500),
+        }),
+      });
+      expect(mockPrisma.catcastSyncHistory.update).toHaveBeenCalledWith({
+        where: { id: 22 },
+        data: expect.objectContaining({
+          ts: BigInt(3000),
+          deletedAt: null,
+        }),
+      });
+    });
+
+    it('stores and returns extended metadata (providers, year, type, imdb) on history and favorites', async () => {
+      mockPrisma.catcastProfile.findUnique.mockResolvedValue({
+        id: 'prof-a',
+        historyClearedTs: BigInt(0),
+        searchQueries: [],
+        searchUpdatedAt: BigInt(0),
+        settings: {},
+        settingsUpdatedAt: BigInt(0),
+      });
+      mockPrisma.catcastSyncHistory.findMany.mockResolvedValue([]);
+      mockPrisma.catcastSyncFavorite.findMany.mockResolvedValue([]);
+
+      await service.push(ctxA, {
+        history: [
+          {
+            mediaKey: '/films/dune',
+            title: 'Dune',
+            providers: [{ id: 'uakino', url: 'https://uakino.me/dune', title: 'UAKino' }],
+            year: 2021,
+            type: 'movie',
+            imdb: 8.0,
+            ts: 5000,
+          },
+        ],
+        favorites: [
+          {
+            mediaKey: '/films/dune',
+            title: 'Dune',
+            providers: [{ id: 'eneyida', url: 'https://eneyida.tv/dune' }],
+            year: '2021',
+            type: 'movie',
+            imdb: 'tt1160419',
+            ts: 5000,
+          },
+        ],
+      });
+
+      expect(mockPrisma.catcastSyncHistory.createMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: [
+            expect.objectContaining({
+              mediaKey: '/films/dune',
+              providers: [{ id: 'uakino', url: 'https://uakino.me/dune', title: 'UAKino' }],
+              year: '2021',
+              type: 'movie',
+              imdb: '8',
+            }),
+          ],
+        })
+      );
+      expect(mockPrisma.catcastSyncFavorite.createMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: [
+            expect.objectContaining({
+              mediaKey: '/films/dune',
+              providers: [{ id: 'eneyida', url: 'https://eneyida.tv/dune' }],
+              year: '2021',
+              type: 'movie',
+              imdb: 'tt1160419',
+            }),
+          ],
+        })
+      );
+    });
+
+    it('syncs profile settings with LWW in push and returns them in pull when updated', async () => {
+      mockPrisma.catcastProfile.findUnique.mockResolvedValue({
+        id: 'prof-a',
+        historyClearedTs: BigInt(0),
+        searchQueries: [],
+        searchUpdatedAt: BigInt(0),
+        settings: { lightMode: false },
+        settingsUpdatedAt: BigInt(2000),
+      });
+
+      // Older settingsUpdate should be ignored
+      await service.push(ctxA, {
+        settings: {
+          data: { lightMode: true },
+          updatedAt: 1000,
+        },
+      });
+      expect(mockPrisma.catcastProfile.update).not.toHaveBeenCalled();
+
+      // Newer settingsUpdate should be saved
+      await service.push(ctxA, {
+        settings: {
+          data: { lightMode: true, audioBoost: true, preferredQuality: 'auto' },
+          updatedAt: 3000,
+        },
+      });
+      expect(mockPrisma.catcastProfile.update).toHaveBeenCalledWith({
+        where: { id: 'prof-a' },
+        data: {
+          settings: { lightMode: true, audioBoost: true, preferredQuality: 'auto' },
+          settingsUpdatedAt: BigInt(3000),
+        },
+      });
+
+      // Pull with since < settingsUpdatedAt returns settings & history tombstones
+      mockPrisma.catcastProfile.findUnique.mockResolvedValue({
+        id: 'prof-a',
+        historyClearedTs: BigInt(0),
+        searchQueries: [],
+        searchUpdatedAt: BigInt(0),
+        settings: { lightMode: true, audioBoost: true },
+        settingsUpdatedAt: BigInt(3000),
+      });
+      mockPrisma.catcastSyncHistory.findMany.mockResolvedValue([
+        {
+          mediaKey: '/films/deleted-1',
+          url: '',
+          canonicalId: '',
+          title: 'Deleted',
+          orig: '',
+          poster: '',
+          season: null,
+          episode: null,
+          episodeName: '',
+          currentTime: 0,
+          duration: 0,
+          completed: false,
+          watchedEpisodes: {},
+          voice: '',
+          providers: null,
+          year: '2020',
+          type: 'series',
+          imdb: 'tt123',
+          ts: BigInt(1000),
+          deletedAt: BigInt(2500),
+          updatedOnServerAt: BigInt(2600),
+        },
+      ]);
+      mockPrisma.catcastSyncFavorite.findMany.mockResolvedValue([]);
+
+      const pullRes = await service.pull(ctxA, '2000');
+      expect(pullRes.settings).toEqual({
+        data: { lightMode: true, audioBoost: true },
+        updatedAt: 3000,
+      });
+      expect(pullRes.serverTs).toBe(3000);
+      expect(pullRes.history[0]).toMatchObject({
+        mediaKey: '/films/deleted-1',
+        deletedAt: 2500,
+        year: '2020',
+        type: 'series',
+        imdb: 'tt123',
+      });
+
+      // Pull with since >= settingsUpdatedAt omits settings
+      mockPrisma.catcastSyncHistory.findMany.mockResolvedValue([]);
+      const pullResNoChanges = await service.pull(ctxA, '3000');
+      expect(pullResNoChanges.settings).toBeUndefined();
+    });
   });
 
   describe('cleanupExpiredData', () => {
     it('deletes expired tombstones and orphan profiles', async () => {
       mockPrisma.catcastSyncFavorite.deleteMany.mockResolvedValue({ count: 3 });
+      mockPrisma.catcastSyncHistory.deleteMany.mockResolvedValue({ count: 2 });
       mockPrisma.catcastProfile.deleteMany.mockResolvedValue({ count: 1 });
 
       const res = await service.cleanupExpiredData();
-      expect(res).toEqual({ deletedTombstones: 3, deletedOrphanProfiles: 1 });
+      expect(res).toEqual({ deletedTombstones: 5, deletedOrphanProfiles: 1 });
     });
   });
 });
