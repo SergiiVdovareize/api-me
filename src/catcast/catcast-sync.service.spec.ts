@@ -25,6 +25,7 @@ describe('CatcastSyncService', () => {
     os: 'iOS',
     browser: 'Safari',
     deviceName: 'My iPhone',
+    customName: null,
     city: null,
     country: null,
   };
@@ -108,6 +109,18 @@ describe('CatcastSyncService', () => {
           browser: 'Chrome',
         })
       ).toBe('MacBook Pro (macOS, Chrome)');
+    });
+
+    it('prefers customName over deviceName in label', () => {
+      expect(
+        buildDeviceLabel({
+          deviceName: 'Apple Mac',
+          customName: 'Macbook Мій',
+          platform: 'web',
+          os: 'macOS',
+          browser: 'Chrome 158',
+        })
+      ).toBe('Macbook Мій (macOS, Chrome 158)');
     });
   });
 
@@ -555,6 +568,7 @@ describe('CatcastSyncService', () => {
         {
           deviceId: 'dev-a',
           deviceName: 'Phone',
+          customName: 'Мій телефон',
           platform: 'mobile_web',
           model: 'iPhone',
           os: 'iOS',
@@ -567,6 +581,9 @@ describe('CatcastSyncService', () => {
 
       const devicesRes = await service.listDevices(ctxA);
       expect(devicesRes.devices[0]).toMatchObject({
+        deviceName: 'Phone',
+        customName: 'Мій телефон',
+        label: 'Мій телефон (iOS, Chrome 131)',
         city: 'Kyiv',
         country: 'UA',
         location: 'Kyiv, UA',

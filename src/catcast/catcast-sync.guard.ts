@@ -18,6 +18,7 @@ export interface CatcastSyncContext {
   os: string | null;
   browser: string | null;
   deviceName: string | null;
+  customName: string | null;
   city: string | null;
   country: string | null;
 }
@@ -78,6 +79,7 @@ export class CatcastSyncGuard implements CanActivate {
       os: device.os,
       browser: device.browser,
       deviceName: device.deviceName,
+      customName: device.customName ?? null,
       city: device.city ?? null,
       country: device.country ?? null,
     };

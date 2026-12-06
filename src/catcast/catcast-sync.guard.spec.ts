@@ -60,6 +60,7 @@ describe('CatcastSyncGuard', () => {
       os: 'macOS',
       browser: 'Chrome',
       deviceName: 'My Mac',
+      customName: null,
       city: 'Kyiv',
       country: 'UA',
       isAllowed: true,
@@ -81,6 +82,7 @@ describe('CatcastSyncGuard', () => {
       os: 'macOS',
       browser: 'Chrome',
       deviceName: 'My Mac',
+      customName: null,
       city: 'Kyiv',
       country: 'UA',
     });

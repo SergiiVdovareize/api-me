@@ -27,6 +27,7 @@ import {
 export interface DeviceSummary {
   deviceId: string;
   deviceName: string | null;
+  customName: string | null;
   platform: string;
   model: string | null;
   os: string | null;
@@ -58,12 +59,13 @@ export interface DevicePairedNotification {
 
 export function buildDeviceLabel(device: {
   deviceName?: string | null;
+  customName?: string | null;
   model?: string | null;
   platform: string;
   os?: string | null;
   browser?: string | null;
 }): string {
-  const main = device.deviceName || device.model || device.platform;
+  const main = device.customName || device.deviceName || device.model || device.platform;
   const details = [device.os, device.browser].filter(Boolean).join(', ');
   return details ? `${main} (${details})` : main;
 }
@@ -71,6 +73,7 @@ export function buildDeviceLabel(device: {
 export function buildDeviceSummary(device: {
   deviceId: string;
   deviceName?: string | null;
+  customName?: string | null;
   platform: string;
   model?: string | null;
   os?: string | null;
@@ -83,6 +86,7 @@ export function buildDeviceSummary(device: {
   return {
     deviceId: device.deviceId,
     deviceName: device.deviceName ?? null,
+    customName: device.customName ?? null,
     platform: device.platform,
     model: device.model ?? null,
     os: device.os ?? null,
@@ -354,6 +358,7 @@ export class CatcastSyncService {
       hostDeviceSummary: buildDeviceSummary({
         deviceId: ctx.deviceId,
         deviceName,
+        customName: ctx.customName,
         platform,
         model,
         os,
