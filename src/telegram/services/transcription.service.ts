@@ -10,14 +10,14 @@ export class TranscriptionService {
   constructor(private readonly configService: ConfigService) {}
 
   /**
-   * Resolves a Mistral API key from MISTRAL_API_KEY or indexed MISTRAL_API_KEY_1..N.
-   * Round-robins across indexed keys if multiple exist.
+   * Resolves Mistral API keys from MISTRAL_API_KEY and indexed MISTRAL_API_KEY_1..N.
+   * Indexed keys are rotated round-robin so load spreads across keys; all keys are
+   * returned so a rate-limited key can fall back to the next one.
    */
-  private getMistralApiKey(): string | undefined {
+  private getMistralApiKeys(): string[] {
     const baseKey =
       this.configService.get<string>('MISTRAL_API_KEY')?.trim() ||
       process.env.MISTRAL_API_KEY?.trim();
-    if (baseKey) return baseKey;
 
     const indexedKeys: string[] = [];
     for (let i = 1; i <= 20; i++) {
@@ -27,13 +27,14 @@ export class TranscriptionService {
       if (key) indexedKeys.push(key);
     }
 
-    if (indexedKeys.length > 0) {
-      const selected = indexedKeys[this.mistralKeyIndex % indexedKeys.length];
+    let rotated = indexedKeys;
+    if (indexedKeys.length > 1) {
+      const start = this.mistralKeyIndex % indexedKeys.length;
       this.mistralKeyIndex++;
-      return selected;
+      rotated = [...indexedKeys.slice(start), ...indexedKeys.slice(0, start)];
     }
 
-    return undefined;
+    return Array.from(new Set([...(baseKey ? [baseKey] : []), ...rotated]));
   }
 
   /**
@@ -45,7 +46,7 @@ export class TranscriptionService {
    */
   async transcribeAudio(audioBuffer: Buffer, mimeType: string = 'audio/ogg'): Promise<string> {
     const groqApiKey = this.configService.get<string>('GROQ_API_KEY')?.trim();
-    const mistralApiKey = this.getMistralApiKey();
+    const mistralApiKey = this.getMistralApiKeys()[0];
     const openAiApiKey = this.configService.get<string>('OPENAI_API_KEY')?.trim();
 
     if (!groqApiKey && !mistralApiKey && !openAiApiKey) {
@@ -55,55 +56,82 @@ export class TranscriptionService {
       return 'Voice memo recorded, but Whisper transcription API key is not configured.';
     }
 
-    let apiUrl: string;
-    let apiKey: string;
-    let model: string;
-    let providerName: string;
-
+    interface Provider {
+      name: string;
+      url: string;
+      key: string;
+      model: string;
+    }
+    const providers: Provider[] = [];
     if (groqApiKey) {
-      apiUrl = 'https://api.groq.com/openai/v1/audio/transcriptions';
-      apiKey = groqApiKey;
-      model = 'whisper-large-v3';
-      providerName = 'Groq';
-    } else if (mistralApiKey) {
-      apiUrl = 'https://api.mistral.ai/v1/audio/transcriptions';
-      apiKey = mistralApiKey;
-      model =
-        this.configService.get<string>('MISTRAL_TRANSCRIBE_MODEL')?.trim() ||
-        'voxtral-mini-transcribe-3';
-      providerName = 'Mistral';
-    } else {
-      apiUrl = 'https://api.openai.com/v1/audio/transcriptions';
-      apiKey = openAiApiKey!;
-      model = 'whisper-1';
-      providerName = 'OpenAI';
+      providers.push({
+        name: 'Groq',
+        url: 'https://api.groq.com/openai/v1/audio/transcriptions',
+        key: groqApiKey,
+        model: 'whisper-large-v3',
+      });
+    }
+    const mistralModel =
+      this.configService.get<string>('MISTRAL_TRANSCRIBE_MODEL')?.trim() ||
+      'voxtral-mini-transcribe-3';
+    for (const key of this.getMistralApiKeys()) {
+      providers.push({
+        name: 'Mistral',
+        url: 'https://api.mistral.ai/v1/audio/transcriptions',
+        key,
+        model: mistralModel,
+      });
+    }
+    if (openAiApiKey) {
+      providers.push({
+        name: 'OpenAI',
+        url: 'https://api.openai.com/v1/audio/transcriptions',
+        key: openAiApiKey,
+        model: 'whisper-1',
+      });
     }
 
-    const formData = new FormData();
     const extension = mimeType.includes('mp4') || mimeType.includes('m4a') ? 'm4a' : 'ogg';
     const blob = new Blob([new Uint8Array(audioBuffer)], { type: mimeType });
-    formData.append('file', blob, `voice_memo.${extension}`);
-    formData.append('model', model);
 
-    this.logger.log(`Transcribing audio via ${providerName} (${model})...`);
+    // Try providers in order; on rate limit (429), server error or network failure fall back to the next one
+    let lastError: Error | undefined;
+    for (const provider of providers) {
+      const formData = new FormData();
+      formData.append('file', blob, `voice_memo.${extension}`);
+      formData.append('model', provider.model);
 
-    const res = await fetch(apiUrl, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: formData,
-    });
+      this.logger.log(`Transcribing audio via ${provider.name} (${provider.model})...`);
 
-    if (!res.ok) {
-      const err = await res.text();
-      this.logger.error(`Transcription request failed (${res.status}): ${err}`);
-      throw new Error(`Audio transcription API failed: HTTP ${res.status}`);
+      let res: Response;
+      try {
+        res = await fetch(provider.url, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${provider.key}` },
+          body: formData,
+        });
+      } catch (err: any) {
+        this.logger.warn(`${provider.name} transcription network error: ${err.message}`);
+        lastError = new Error(`Audio transcription API failed: ${err.message}`);
+        continue;
+      }
+
+      if (!res.ok) {
+        const err = await res.text();
+        this.logger.error(`Transcription request failed (${res.status}): ${err}`);
+        lastError = new Error(`Audio transcription API failed: HTTP ${res.status}`);
+        if (res.status === 429 || res.status >= 500 || res.status === 401 || res.status === 403) {
+          continue;
+        }
+        throw lastError;
+      }
+
+      const data = (await res.json()) as { text?: string };
+      const transcription = data.text?.trim() || '';
+      this.logger.log(`Audio transcribed successfully (${transcription.length} chars).`);
+      return transcription;
     }
 
-    const data = (await res.json()) as { text?: string };
-    const transcription = data.text?.trim() || '';
-    this.logger.log(`Audio transcribed successfully (${transcription.length} chars).`);
-    return transcription;
+    throw lastError ?? new Error('Audio transcription API failed: no provider available');
   }
 }

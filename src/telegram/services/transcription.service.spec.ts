@@ -139,4 +139,51 @@ describe('TranscriptionService (Telegram)', () => {
       'Audio transcription API failed: HTTP 401'
     );
   });
+
+  it('should fall back to the next provider when the first one is rate limited (429)', async () => {
+    (configService.get as jest.Mock).mockImplementation((key: string) => {
+      if (key === 'GROQ_API_KEY') return 'gsk-test-key';
+      if (key === 'MISTRAL_API_KEY') return 'mistral-key';
+      return undefined;
+    });
+
+    global.fetch = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+        text: jest.fn().mockResolvedValueOnce('rate limited'),
+      } as any)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: jest.fn().mockResolvedValueOnce({ text: 'fallback ok' }),
+      } as any);
+
+    const result = await service.transcribeAudio(Buffer.from('audio-bytes'));
+    expect(result).toBe('fallback ok');
+    expect(global.fetch).toHaveBeenNthCalledWith(
+      2,
+      'https://api.mistral.ai/v1/audio/transcriptions',
+      expect.anything()
+    );
+  });
+
+  it('should throw the last error when all providers are rate limited', async () => {
+    (configService.get as jest.Mock).mockImplementation((key: string) => {
+      if (key === 'GROQ_API_KEY') return 'gsk-test-key';
+      if (key === 'OPENAI_API_KEY') return 'sk-openai-key';
+      return undefined;
+    });
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 429,
+      text: jest.fn().mockResolvedValue('rate limited'),
+    } as any);
+
+    await expect(service.transcribeAudio(Buffer.from('audio-bytes'))).rejects.toThrow(
+      'Audio transcription API failed: HTTP 429'
+    );
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
 });
