@@ -380,9 +380,12 @@ export class CatcastSyncService {
   }
 
   async pairConfirm(dto: PairConfirmDto, clientIp: string, meta?: RequestDeviceMetadata) {
+    const deviceId = typeof dto?.deviceId === 'string' ? dto.deviceId.trim() : '';
+    const code = typeof dto?.code === 'string' ? dto.code.trim().toUpperCase() : '';
+
     await this.enforceRateLimit(
       'pair_confirm',
-      `${clientIp}:${dto.deviceId}`,
+      `${clientIp}:${deviceId || 'unknown'}`,
       CATCAST_SYNC_CONSTANTS.RATE_LIMITS.PAIR_CONFIRM
     );
 
@@ -390,10 +393,11 @@ export class CatcastSyncService {
       throw new Error('Redis service unavailable');
     }
 
-    const code = dto.code?.trim().toUpperCase() || '';
-    const attemptsKey = CATCAST_SYNC_CONSTANTS.REDIS_KEYS.pairAttempts(
-      `${clientIp}:${dto.deviceId}`
-    );
+    if (!deviceId) {
+      throw new BadRequestException('deviceId is required');
+    }
+
+    const attemptsKey = CATCAST_SYNC_CONSTANTS.REDIS_KEYS.pairAttempts(`${clientIp}:${deviceId}`);
     const redis = this.redisReader.redis;
 
     if (redis) {
@@ -432,7 +436,7 @@ export class CatcastSyncService {
       });
     }
 
-    const joinerDevice = await this.getAllowedDeviceOrThrow(dto.deviceId);
+    const joinerDevice = await this.getAllowedDeviceOrThrow(deviceId);
     if (session.hostDeviceId === joinerDevice.deviceId) {
       throw new BadRequestException({
         error: CATCAST_SYNC_CONSTANTS.ERROR_CODES.PAIR_CODE_INVALID,
@@ -589,7 +593,13 @@ export class CatcastSyncService {
       throw new Error('Redis service unavailable');
     }
 
-    const code = dto.code.trim().toUpperCase();
+    const code = typeof dto?.code === 'string' ? dto.code.trim().toUpperCase() : '';
+    if (!code) {
+      throw new BadRequestException({
+        error: CATCAST_SYNC_CONSTANTS.ERROR_CODES.PAIR_CODE_INVALID,
+        message: 'Pairing code is required',
+      });
+    }
     const sessionKey = CATCAST_SYNC_CONSTANTS.REDIS_KEYS.pairSession(code);
     const session = (await this.redisReader.read(sessionKey)) as PairSession | null;
 

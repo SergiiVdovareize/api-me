@@ -318,6 +318,14 @@ describe('CatcastSyncService', () => {
       ).rejects.toThrow(HttpException);
     });
 
+    it('rejects missing or non-string code/deviceId in pairConfirm and pairAccept without TypeError', async () => {
+      await expect(service.pairConfirm({} as any, '10.0.0.1')).rejects.toThrow(BadRequestException);
+      await expect(service.pairConfirm({ deviceId: 'dev-b' } as any, '10.0.0.1')).rejects.toThrow(
+        BadRequestException
+      );
+      await expect(service.pairAccept(ctxA, {} as any)).rejects.toThrow(BadRequestException);
+    });
+
     it('handles pairInit metadata update, pairStatus pending/invalid secret, and pairConfirm edge cases', async () => {
       mockPrisma.catcastDevice.findUnique.mockResolvedValue({
         id: 2,
