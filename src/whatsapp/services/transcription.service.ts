@@ -57,8 +57,7 @@ export class TranscriptionService {
 
     if (mistralApiKey) {
       const model =
-        this.configService.get<string>('MISTRAL_TRANSCRIBE_MODEL')?.trim() ||
-        'voxtral-mini-transcribe-3';
+        this.configService.get<string>('MISTRAL_TRANSCRIBE_MODEL')?.trim() || 'voxtral-mini-latest';
       return this.transcribeWithWhisperApi(
         audioBuffer,
         'https://api.mistral.ai/v1/audio/transcriptions',

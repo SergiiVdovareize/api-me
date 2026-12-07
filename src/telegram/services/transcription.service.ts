@@ -76,8 +76,7 @@ export class TranscriptionService {
       });
     }
     const mistralModel =
-      this.configService.get<string>('MISTRAL_TRANSCRIBE_MODEL')?.trim() ||
-      'voxtral-mini-transcribe-3';
+      this.configService.get<string>('MISTRAL_TRANSCRIBE_MODEL')?.trim() || 'voxtral-mini-latest';
     for (const key of this.getMistralApiKeys()) {
       providers.push({
         name: 'Mistral',
