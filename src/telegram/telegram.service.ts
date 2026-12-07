@@ -549,11 +549,19 @@ export class TelegramService implements OnModuleInit {
       url: created.url,
     });
 
-    // 12. Send confirmation back to user
-    const confirmationText =
-      `📌 *${structured.title}*\n\n` + `🔗 [Відкрити задачу](${created.url})`;
+    // 12. Keep awaiting mode active (+5 minutes) so the user can immediately add another task
+    await this.setAwaitingTask(chatId);
 
-    await this.sendMessage(chatId, confirmationText);
+    const confirmationText =
+      `📌 *${structured.title}*\n\n` +
+      `🔗 [Відкрити задачу](${created.url})\n\n` +
+      `🎙️ *Можете одразу надсилати наступну задачу* _(тайм-аут оновлено на 5 хвилин, або /cancel для виходу)_`;
+
+    await this.sendMessage(chatId, confirmationText, {
+      reply_markup: {
+        inline_keyboard: [[{ text: '❌ Завершити', callback_data: 'action_task_cancel' }]],
+      },
+    });
 
     return { processed: 1, createdTasks };
   }

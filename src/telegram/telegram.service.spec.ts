@@ -311,6 +311,44 @@ describe('TelegramService', () => {
           body: expect.stringContaining('📋 *Description:*'),
         })
       );
+      // Awaiting mode stays active (+5 min) and user is prompted for next task without main menu
+      expect(await service.isAwaitingTask(12345)).toBe(true);
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/sendMessage'),
+        expect.objectContaining({
+          body: expect.stringContaining('Можете одразу надсилати наступну задачу'),
+        })
+      );
+    });
+
+    it('should allow creating consecutive tasks without repeating /task', async () => {
+      await service.setAwaitingTask(12345);
+
+      const first = await service.handleIncomingUpdate({
+        update_id: 240,
+        message: {
+          message_id: 240,
+          date: 1720000000,
+          chat: { id: 12345, type: 'private' },
+          from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+          text: 'First task',
+        },
+      });
+      expect(first.createdTasks).toHaveLength(1);
+      expect(await service.isAwaitingTask(12345)).toBe(true);
+
+      const second = await service.handleIncomingUpdate({
+        update_id: 241,
+        message: {
+          message_id: 241,
+          date: 1720000005,
+          chat: { id: 12345, type: 'private' },
+          from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+          text: 'Second task',
+        },
+      });
+      expect(second.createdTasks).toHaveLength(1);
+      expect(projectBoardService.createDraftItem).toHaveBeenCalledTimes(2);
     });
 
     it('should process voice memo, transcribe, structure, and create draft item after /task', async () => {
