@@ -9,8 +9,8 @@ async function bootstrap() {
   const startTime = Date.now();
 
   const args = process.argv.slice(2);
-  let category = 'Паспортні послуги';
-  let service: string | undefined;
+  let category = 'Інші послуги';
+  let service: string | undefined = 'Реєстрація нерухомого майна';
   let location = DEFAULT_CNAP_LOCATIONS.join(', ');
   let notify = true;
 

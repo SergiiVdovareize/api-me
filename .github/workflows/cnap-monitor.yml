@@ -1,0 +1,37 @@
+name: CNAP Asset Registration Monitor
+
+on:
+  schedule:
+    # Check every 30 minutes from 06:00 to 20:00 Europe/Kyiv (04:00-18:00 UTC)
+    - cron: '*/30 4-18 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Force Telegram notification even when no slots are available'
+        required: false
+        default: 'false'
+
+jobs:
+  check-cnap-slots:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Trigger CNAP Check on api-me
+        run: |
+          FORCE_VAL="${{ github.event.inputs.force || 'false' }}"
+          BODY=$(jq -n --arg force "$FORCE_VAL" '{
+            category: "Інші послуги",
+            service: "Реєстрація нерухомого майна",
+            location: "Хвильового, пл. Ринок, Брюховичі, Липинського",
+            force: ($force == "true")
+          }')
+          HTTP_CODE=$(curl -sS -o /tmp/cnap_resp.json -w "%{http_code}" \
+            -X POST "https://api.vdovareize.me/cnap/check" \
+            -H "Content-Type: application/json" \
+            -d "$BODY")
+          echo "HTTP $HTTP_CODE"
+          cat /tmp/cnap_resp.json
+          echo ""
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            exit 1
+          fi

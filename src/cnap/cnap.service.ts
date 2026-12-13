@@ -1,6 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { GoogleSheetsService } from '../series-tracker/services/google-sheets.service';
+import { TelegramService } from '../outbox/telegram.service';
 import { RedisReader } from '../common/helpers/redisReader';
 import {
   CnapCheckResponse,
@@ -22,7 +23,8 @@ export class CnapService {
   constructor(
     private readonly configService: ConfigService,
     private readonly googleSheetsService: GoogleSheetsService,
-    @Optional() private readonly redisReader?: RedisReader
+    @Optional() private readonly redisReader?: RedisReader,
+    @Optional() private readonly telegramService?: TelegramService
   ) {}
 
   /**
@@ -206,6 +208,7 @@ export class CnapService {
     return {
       category,
       targetLocation: targetLocationDisplay,
+      ...(serviceFilter ? { targetService: serviceFilter } : {}),
       hasSlots: overallHasSlots,
       services: servicesResult,
       message: summaryMessage,
@@ -249,12 +252,18 @@ export class CnapService {
 
     // No slots - Heartbeat check-in
     if (isHeartbeat) {
-      return `ℹ️ <b>ЦНАП Львів: Моніторинг працює</b>\n\nПеревірка виконана успішно. Автоматичний моніторинг активний.`;
+      const scope = result.targetService
+        ? `\n📋 Послуга: <b>${this.escapeHtml(result.targetService)}</b>\n🏢 Локації: <b>${this.escapeHtml(result.targetLocation)}</b>`
+        : '';
+      return `ℹ️ <b>ЦНАП Львів: Моніторинг працює</b>${scope}\n\nПеревірка виконана успішно. Автоматичний моніторинг активний.`;
     }
 
     // No slots - Forced or manual check report
     let report = `🔴 <b>ЦНАП Львів: Вільних місць немає</b>\n\n`;
     report += `📂 Категорія: <b>${this.escapeHtml(result.category)}</b>\n`;
+    if (result.targetService) {
+      report += `📋 Послуга: <b>${this.escapeHtml(result.targetService)}</b>\n`;
+    }
     const isSingleKhvylyovoho = result.targetLocation === 'Хвильового';
     const locationLabel = result.targetLocation.includes(',') ? 'Локації' : 'Підрозділ';
     const locationPrefix = isSingleKhvylyovoho ? 'вул. ' : '';
@@ -377,28 +386,28 @@ export class CnapService {
     } else if (result.hasSlots) {
       // Є вільні місця — надсилаємо повідомлення щоразу!
       try {
-        await this.googleSheetsService.appendMessageToOutbox(report, options.chatId);
+        await this.deliverTelegramReport(report, options.chatId);
         telegramQueued = true;
-        this.logger.log(`[CNAP] 🎉 Знайдено слоти! Повідомлення додано в Telegram Outbox.`);
+        this.logger.log(`[CNAP] 🎉 Знайдено слоти! Повідомлення надіслано в Telegram.`);
         if (isAfter9Am) {
           await this.setLastHeartbeatDate(currentKyivDate);
         }
       } catch (error: any) {
-        this.logger.error(`Failed to queue CNAP report to Telegram: ${error.message}`, error.stack);
+        this.logger.error(`Failed to send CNAP report to Telegram: ${error.message}`, error.stack);
       }
     } else if (isForced) {
       // Примусовий запит (force=true) — надсилаємо навіть якщо місць немає
       try {
-        await this.googleSheetsService.appendMessageToOutbox(report, options.chatId);
+        await this.deliverTelegramReport(report, options.chatId);
         telegramQueued = true;
         this.logger.log(`[CNAP] Примусове повідомлення про стан слотів надіслано.`);
       } catch (error: any) {
-        this.logger.error(`Failed to queue CNAP report to Telegram: ${error.message}`, error.stack);
+        this.logger.error(`Failed to send CNAP report to Telegram: ${error.message}`, error.stack);
       }
     } else if (isFirstSearchAfter9Am) {
       // Перший пошук після 09:00 — надсилаємо повідомлення про активність моніторингу
       try {
-        await this.googleSheetsService.appendMessageToOutbox(report, options.chatId);
+        await this.deliverTelegramReport(report, options.chatId);
         telegramQueued = true;
         await this.setLastHeartbeatDate(currentKyivDate);
         this.logger.log(
@@ -406,7 +415,7 @@ export class CnapService {
         );
       } catch (error: any) {
         this.logger.error(
-          `Failed to queue CNAP heartbeat to Telegram: ${error.message}`,
+          `Failed to send CNAP heartbeat to Telegram: ${error.message}`,
           error.stack
         );
       }
@@ -426,6 +435,20 @@ export class CnapService {
       report,
       data: result,
     };
+  }
+
+  private async deliverTelegramReport(report: string, chatId?: string): Promise<void> {
+    if (this.telegramService) {
+      try {
+        await this.telegramService.sendMessage(report, chatId, 'HTML');
+        return;
+      } catch (err: any) {
+        this.logger.warn(
+          `Direct Telegram delivery failed (${err.message}); falling back to Google Sheets outbox.`
+        );
+      }
+    }
+    await this.googleSheetsService.appendMessageToOutbox(report, chatId);
   }
 
   private escapeHtml(text: string): string {

@@ -733,5 +733,38 @@ describe('CnapService', () => {
       expect(response.telegramQueued).toBe(false);
       expect(mockGoogleSheetsService.appendMessageToOutbox).toHaveBeenCalled();
     });
+
+    it('should deliver directly via TelegramService when available and fall back to outbox on error', async () => {
+      const mockTelegram = { sendMessage: jest.fn().mockResolvedValue(undefined) };
+      const svcWithTg = new CnapService(
+        mockConfigService as any,
+        mockGoogleSheetsService as any,
+        undefined,
+        mockTelegram as any
+      );
+      jest.spyOn(svcWithTg, 'checkSlots').mockResolvedValue({
+        category: 'Інші послуги',
+        targetLocation: 'Хвильового, пл. Ринок, Брюховичі, Липинського',
+        targetService: 'Реєстрація нерухомого майна',
+        hasSlots: false,
+        services: [],
+        message: 'Вільних місць немає',
+      });
+      jest.spyOn(svcWithTg, 'getKyivHour').mockReturnValue(8);
+
+      const resOk = await svcWithTg.checkAndNotify({ force: true, chatId: '999' });
+      expect(resOk.telegramQueued).toBe(true);
+      expect(resOk.report).toContain('📋 Послуга: <b>Реєстрація нерухомого майна</b>');
+      expect(mockTelegram.sendMessage).toHaveBeenCalledWith(resOk.report, '999', 'HTML');
+      expect(mockGoogleSheetsService.appendMessageToOutbox).not.toHaveBeenCalled();
+
+      mockTelegram.sendMessage.mockRejectedValueOnce(new Error('Telegram timeout'));
+      const resFallback = await svcWithTg.checkAndNotify({ force: true, chatId: '999' });
+      expect(resFallback.telegramQueued).toBe(true);
+      expect(mockGoogleSheetsService.appendMessageToOutbox).toHaveBeenCalledWith(
+        resFallback.report,
+        '999'
+      );
+    });
   });
 });

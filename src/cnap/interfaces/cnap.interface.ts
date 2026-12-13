@@ -20,6 +20,7 @@ export interface CnapServiceResult {
 export interface CnapCheckResult {
   category: string;
   targetLocation: string;
+  targetService?: string;
   hasSlots: boolean;
   services: CnapServiceResult[];
   message: string;
