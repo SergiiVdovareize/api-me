@@ -49,8 +49,10 @@ describe('TelegramService', () => {
     projectBoardService = {
       createDraftItem: jest.fn().mockResolvedValue({
         itemId: 'PVTI_mock_item_id',
+        draftIssueId: 'DI_mock_draft_id',
         url: 'https://github.com/users/SergiiVdovareize/projects/4?pane=issue&itemId=123456',
       }),
+      updateDraftItem: jest.fn().mockResolvedValue(undefined),
     };
 
     mockBlobService = {
@@ -1380,6 +1382,665 @@ describe('TelegramService', () => {
           })
         );
       });
+    });
+  });
+
+  describe('structureTaskWithLlm (Issue #52)', () => {
+    it('should instruct LLM to preserve language and forbid Conventional Commits and templates', async () => {
+      llmService.callAndParseJSON!.mockResolvedValueOnce({
+        title: '  Додати темну тему  ',
+        body: '  Потрібно додати темну тему в налаштування профілю.  ',
+      });
+
+      const result = await service.structureTaskWithLlm(
+        'потрібно додати темну тему в налаштування профілю'
+      );
+
+      expect(result).toEqual({
+        title: 'Додати темну тему',
+        body: 'Потрібно додати темну тему в налаштування профілю.',
+      });
+
+      const [systemPrompt, , options] = (llmService.callAndParseJSON as jest.Mock).mock.calls[0];
+      expect(systemPrompt).toContain('EXACT SAME LANGUAGE');
+      expect(systemPrompt).toContain('FORBIDDEN: Do NOT use Conventional Commits');
+      expect(systemPrompt).toContain('FORBIDDEN: Do NOT use template sections');
+      expect(options.temperature).toBeLessThanOrEqual(0.2);
+    });
+
+    it('should fallback without template header or bot footer when LLM returns empty or whitespace fields', async () => {
+      llmService.callAndParseJSON!.mockResolvedValueOnce({
+        title: '   ',
+        body: 'Some body',
+      });
+
+      const result = await service.structureTaskWithLlm(
+        '  Перший рядок задачі\nДругий рядок з деталями  '
+      );
+
+      expect(result.title).toBe('Перший рядок задачі');
+      expect(result.body).toBe('Перший рядок задачі\nДругий рядок з деталями');
+      expect(result.body).not.toContain('## Суть ідеї');
+      expect(result.body).not.toContain('Task dictated via Telegram bot');
+    });
+
+    it('should fallback to "Нова задача" when dictation is empty/whitespace', async () => {
+      llmService.callAndParseJSON!.mockResolvedValueOnce({
+        title: 123,
+        body: null,
+      });
+
+      const result = await service.structureTaskWithLlm('   ');
+      expect(result).toEqual({ title: 'Нова задача', body: '' });
+    });
+  });
+
+  describe('Multi-photo media group & dedup (Issue #51)', () => {
+    const mockPhotoFetch = (filePath: string, messageId = 500) => {
+      (global.fetch as jest.Mock)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: jest.fn().mockResolvedValue({ ok: true, result: { file_path: filePath } }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          arrayBuffer: jest.fn().mockResolvedValue(new ArrayBuffer(16)),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: jest.fn().mockResolvedValue({
+            ok: true,
+            result: { message_id: messageId, chat: { id: 12345 } },
+          }),
+        });
+    };
+
+    it('should return { messageId, chatId } on sendMessage plain-text fallback', async () => {
+      (global.fetch as jest.Mock)
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 400,
+          text: jest.fn().mockResolvedValue("Bad Request: can't parse entities"),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: jest.fn().mockResolvedValue({
+            ok: true,
+            result: { message_id: 777, chat: { id: 12345 } },
+          }),
+        });
+
+      const res = await service.sendMessage(12345, 'Broken *markdown');
+      expect(res).toEqual({ messageId: 777, chatId: 12345 });
+    });
+
+    it('should deduplicate repeated message_id before downloading or uploading photo', async () => {
+      await service.setAwaitingTask(12345);
+      mockPhotoFetch('photos/p1.jpg', 901);
+
+      const update: TelegramUpdate = {
+        update_id: 501,
+        message: {
+          message_id: 4001,
+          date: 1720000000,
+          chat: { id: 12345, type: 'private' },
+          from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+          caption: 'Одноразове фото',
+          photo: [{ file_id: 'f1', file_unique_id: 'u1', width: 800, height: 600 }],
+        },
+      };
+
+      const first = await service.handleIncomingUpdate(update);
+      expect(first.createdTasks).toHaveLength(1);
+      expect(mockBlobService.upload).toHaveBeenCalledTimes(1);
+
+      // Webhook retry with exact same message_id
+      const second = await service.handleIncomingUpdate(update);
+      expect(second.createdTasks).toHaveLength(0);
+      expect(mockBlobService.upload).toHaveBeenCalledTimes(1);
+      expect(projectBoardService.createDraftItem).toHaveBeenCalledTimes(1);
+    });
+
+    it('should treat invalid media_group_id as a single message', async () => {
+      await service.setAwaitingTask(12345);
+      mockPhotoFetch('photos/invalid_mg.jpg', 902);
+
+      const update: TelegramUpdate = {
+        update_id: 502,
+        message: {
+          message_id: 4002,
+          date: 1720000000,
+          chat: { id: 12345, type: 'private' },
+          from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+          media_group_id: 'bad:group/../id',
+          caption: 'Тест невалідної групи',
+          photo: [{ file_id: 'f_inv', file_unique_id: 'u_inv', width: 800, height: 600 }],
+        },
+      };
+
+      const res = await service.handleIncomingUpdate(update);
+      expect(res.createdTasks).toHaveLength(1);
+      expect(projectBoardService.updateDraftItem).not.toHaveBeenCalled();
+    });
+
+    it('should aggregate multiple photos in a media_group_id into a single draft task', async () => {
+      await service.setAwaitingTask(12345);
+      (mockBlobService.upload as jest.Mock)
+        .mockResolvedValueOnce('https://blob.vercel-storage.com/tasks/photo-1.jpg')
+        .mockResolvedValueOnce('https://blob.vercel-storage.com/tasks/photo-2.jpg');
+
+      mockPhotoFetch('photos/p1.jpg', 801);
+
+      const msg1: TelegramUpdate = {
+        update_id: 510,
+        message: {
+          message_id: 101,
+          date: 1720000000,
+          chat: { id: 12345, type: 'private' },
+          from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+          media_group_id: 'mg_12345',
+          caption: 'Перевірити верстку на двох екранах',
+          photo: [{ file_id: 'f1', file_unique_id: 'u1', width: 800, height: 600 }],
+        },
+      };
+
+      const res1 = await service.handleIncomingUpdate(msg1);
+      expect(res1.createdTasks).toHaveLength(1);
+      expect(projectBoardService.createDraftItem).toHaveBeenCalledTimes(1);
+      expect(projectBoardService.createDraftItem).toHaveBeenCalledWith(
+        'feat(core): implement feature',
+        expect.stringContaining(
+          '![Прикріплене зображення](https://blob.vercel-storage.com/tasks/photo-1.jpg)'
+        )
+      );
+
+      // 2nd photo in same media group (no caption)
+      (global.fetch as jest.Mock)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: jest.fn().mockResolvedValue({ ok: true, result: { file_path: 'photos/p2.jpg' } }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          arrayBuffer: jest.fn().mockResolvedValue(new ArrayBuffer(16)),
+        });
+
+      const msg2: TelegramUpdate = {
+        update_id: 511,
+        message: {
+          message_id: 102,
+          date: 1720000001,
+          chat: { id: 12345, type: 'private' },
+          from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+          media_group_id: 'mg_12345',
+          photo: [{ file_id: 'f2', file_unique_id: 'u2', width: 800, height: 600 }],
+        },
+      };
+
+      const res2 = await service.handleIncomingUpdate(msg2);
+      expect(res2.createdTasks).toHaveLength(0);
+      expect(projectBoardService.createDraftItem).toHaveBeenCalledTimes(1);
+      expect(projectBoardService.updateDraftItem).toHaveBeenCalledTimes(1);
+      const [draftId, , updatedBody] = (projectBoardService.updateDraftItem as jest.Mock).mock
+        .calls[0];
+      expect(draftId).toBe('DI_mock_draft_id');
+      expect(updatedBody).toContain('### 🖼️ Прикріплені зображення');
+      expect(updatedBody).toContain(
+        '![Зображення 1](https://blob.vercel-storage.com/tasks/photo-1.jpg)'
+      );
+      expect(updatedBody).toContain(
+        '![Зображення 2](https://blob.vercel-storage.com/tasks/photo-2.jpg)'
+      );
+    });
+
+    it('should update title, body, and confirmation message when caption arrives on 2nd photo', async () => {
+      await service.setAwaitingTask(12345);
+      (mockBlobService.upload as jest.Mock)
+        .mockResolvedValueOnce('https://blob.vercel-storage.com/tasks/photo-a.jpg')
+        .mockResolvedValueOnce('https://blob.vercel-storage.com/tasks/photo-b.jpg');
+
+      (llmService.callAndParseJSON as jest.Mock)
+        .mockResolvedValueOnce({ title: 'Фото задача', body: 'Задача зі знімком екрана' })
+        .mockResolvedValueOnce({
+          title: 'Оновлена назва з підпису',
+          body: 'Реальний текст задачі',
+        });
+
+      mockPhotoFetch('photos/pa.jpg', 850);
+
+      await service.handleIncomingUpdate({
+        update_id: 520,
+        message: {
+          message_id: 201,
+          date: 1720000000,
+          chat: { id: 12345, type: 'private' },
+          from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+          media_group_id: 'mg_late_caption',
+          photo: [{ file_id: 'fa', file_unique_id: 'ua', width: 800, height: 600 }],
+        },
+      });
+
+      // 2nd photo brings the caption
+      (global.fetch as jest.Mock)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: jest.fn().mockResolvedValue({ ok: true, result: { file_path: 'photos/pb.jpg' } }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          arrayBuffer: jest.fn().mockResolvedValue(new ArrayBuffer(16)),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: jest.fn().mockResolvedValue({ ok: true }),
+        });
+
+      await service.handleIncomingUpdate({
+        update_id: 521,
+        message: {
+          message_id: 202,
+          date: 1720000001,
+          chat: { id: 12345, type: 'private' },
+          from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+          media_group_id: 'mg_late_caption',
+          caption: 'Реальний текст задачі',
+          photo: [{ file_id: 'fb', file_unique_id: 'ub', width: 800, height: 600 }],
+        },
+      });
+
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/editMessageText'),
+        expect.objectContaining({
+          body: expect.stringContaining('"parse_mode":"Markdown"'),
+        })
+      );
+      expect(projectBoardService.updateDraftItem).toHaveBeenCalledWith(
+        'DI_mock_draft_id',
+        'Оновлена назва з підпису',
+        expect.stringContaining('Реальний текст задачі')
+      );
+    });
+
+    it('should use Redis commands (SET NX, RPUSH, LRANGE, EVAL) when redisReader.redis is available', async () => {
+      const store = new Map<string, any>();
+      const lists = new Map<string, string[]>();
+
+      const mockRedisClient = {
+        set: jest.fn().mockImplementation(async (key: string, val: any, opts?: any) => {
+          if (opts?.nx && store.has(key)) return null;
+          store.set(key, val);
+          return 'OK';
+        }),
+        get: jest.fn().mockImplementation(async (key: string) => store.get(key) ?? null),
+        rpush: jest.fn().mockImplementation(async (key: string, val: string) => {
+          const list = lists.get(key) || [];
+          list.push(val);
+          lists.set(key, list);
+          return list.length;
+        }),
+        lrange: jest.fn().mockImplementation(async (key: string) => lists.get(key) || []),
+        expire: jest.fn().mockResolvedValue(1),
+        eval: jest
+          .fn()
+          .mockImplementation(async (_script: string, keys: string[], args: string[]) => {
+            if (store.get(keys[0]) === args[0]) {
+              store.delete(keys[0]);
+              return 1;
+            }
+            return 0;
+          }),
+      };
+
+      (mockRedisReader as any).redis = mockRedisClient;
+      await service.setAwaitingTask(12345);
+      mockPhotoFetch('photos/redis1.jpg', 950);
+
+      const res = await service.handleIncomingUpdate({
+        update_id: 530,
+        message: {
+          message_id: 301,
+          date: 1720000000,
+          chat: { id: 12345, type: 'private' },
+          from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+          media_group_id: 'mg_redis_1',
+          caption: 'Redis тест',
+          photo: [{ file_id: 'fr1', file_unique_id: 'ur1', width: 800, height: 600 }],
+        },
+      });
+
+      expect(res.createdTasks).toHaveLength(1);
+      expect(mockRedisClient.set).toHaveBeenCalledWith('telegram:msg:seen:12345:301', '1', {
+        nx: true,
+        ex: 120,
+      });
+      expect(mockRedisClient.set).toHaveBeenCalledWith('telegram:mg:active:12345:mg_redis_1', '1', {
+        ex: 120,
+      });
+      expect(mockRedisClient.rpush).toHaveBeenCalledWith(
+        'telegram:mg:photos:12345:mg_redis_1',
+        expect.any(String)
+      );
+      expect(mockRedisClient.eval).toHaveBeenCalledWith(
+        expect.stringContaining("redis.call('del', KEYS[1])"),
+        ['telegram:mg:lock:12345:mg_redis_1'],
+        [expect.any(String)]
+      );
+    });
+
+    it('should return gracefully without creating duplicate task on media group lock timeout', async () => {
+      const mockRedisClient = {
+        set: jest.fn().mockImplementation(async (key: string, _val: any, opts?: any) => {
+          if (key.startsWith('telegram:mg:lock:') && opts?.nx) {
+            return null; // Simulate lock always held by another worker
+          }
+          return 'OK';
+        }),
+        get: jest.fn().mockResolvedValue(null),
+        rpush: jest.fn().mockResolvedValue(1),
+        lrange: jest.fn().mockResolvedValue([]),
+        expire: jest.fn().mockResolvedValue(1),
+        eval: jest.fn().mockResolvedValue(0),
+      };
+
+      (mockRedisReader as any).redis = mockRedisClient;
+      await service.setAwaitingTask(12345);
+
+      (global.fetch as jest.Mock)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: jest.fn().mockResolvedValue({ ok: true, result: { file_path: 'photos/lock.jpg' } }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          arrayBuffer: jest.fn().mockResolvedValue(new ArrayBuffer(16)),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: jest.fn().mockResolvedValue({ ok: true, result: { message_id: 999 } }),
+        });
+
+      let fakeNow = Date.now();
+      const realNow = Date.now;
+      const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => {
+        fakeNow += 30_000; // Advance past 26s lock timeout on first retry check
+        return fakeNow;
+      });
+
+      const res = await service.handleIncomingUpdate({
+        update_id: 540,
+        message: {
+          message_id: 401,
+          date: 1720000000,
+          chat: { id: 12345, type: 'private' },
+          from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+          media_group_id: 'mg_lock_timeout',
+          caption: 'Lock timeout тест',
+          photo: [{ file_id: 'fl1', file_unique_id: 'ul1', width: 800, height: 600 }],
+        },
+      });
+
+      nowSpy.mockRestore();
+      expect(res.processed).toBe(1);
+      expect(res.createdTasks).toHaveLength(0);
+      expect(projectBoardService.createDraftItem).not.toHaveBeenCalled();
+      expect(realNow()).toBeLessThan(fakeNow + 300_000);
+      expect(await service.isAwaitingTask(12345)).toBe(true);
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/sendMessage'),
+        expect.objectContaining({
+          body: expect.stringContaining('тайм-аут'),
+        })
+      );
+    });
+
+    it('should prune expired entries from in-memory fallback maps on write when threshold is reached', async () => {
+      const seenMap = (service as any).inMemorySeenMessages as Map<string, number>;
+      const past = Date.now() - 1000;
+      for (let i = 0; i < 100; i++) {
+        seenMap.set(`telegram:msg:seen:12345:${i}`, past);
+      }
+      expect(seenMap.size).toBe(100);
+
+      await service.setAwaitingTask(12345);
+      await service.handleIncomingUpdate({
+        update_id: 550,
+        message: {
+          message_id: 9999,
+          date: 1720000000,
+          chat: { id: 12345, type: 'private' },
+          from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+          text: 'Тест очищення памʼяті',
+        },
+      });
+
+      expect(seenMap.size).toBe(1);
+      expect(seenMap.has('telegram:msg:seen:12345:9999')).toBe(true);
+    });
+
+    it('should not block a subsequent edited_message after /task when initial message was rejected outside /task mode', async () => {
+      // 1. User sends a photo without /task -> rejected, should NOT reserve message_id
+      const rejected = await service.handleIncomingUpdate({
+        update_id: 560,
+        message: {
+          message_id: 5001,
+          date: 1720000000,
+          chat: { id: 12345, type: 'private' },
+          from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+          caption: 'Фото без /task',
+          photo: [{ file_id: 'f_rej', file_unique_id: 'u_rej', width: 800, height: 600 }],
+        },
+      });
+      expect(rejected.createdTasks).toHaveLength(0);
+      expect(mockBlobService.upload).not.toHaveBeenCalled();
+
+      // 2. User runs /task, then edits the earlier message
+      await service.setAwaitingTask(12345);
+      mockPhotoFetch('photos/edited.jpg', 960);
+
+      const edited = await service.handleIncomingUpdate({
+        update_id: 561,
+        edited_message: {
+          message_id: 5001,
+          date: 1720000001,
+          chat: { id: 12345, type: 'private' },
+          from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+          caption: 'Відредаговане фото після /task',
+          photo: [{ file_id: 'f_rej', file_unique_id: 'u_rej', width: 800, height: 600 }],
+        },
+      });
+      expect(edited.createdTasks).toHaveLength(1);
+      expect(projectBoardService.createDraftItem).toHaveBeenCalledTimes(1);
+    });
+
+    it('should route grouped audio/voice message (media_group_id without photo) through Whisper transcription and create a task', async () => {
+      await service.setAwaitingTask(12345);
+      (global.fetch as jest.Mock)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: jest.fn().mockResolvedValue({ ok: true, result: { file_path: 'voice/v1.ogg' } }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          arrayBuffer: jest.fn().mockResolvedValue(new ArrayBuffer(16)),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: jest.fn().mockResolvedValue({ ok: true, result: { message_id: 961 } }),
+        });
+
+      const res = await service.handleIncomingUpdate({
+        update_id: 570,
+        message: {
+          message_id: 5101,
+          date: 1720000000,
+          chat: { id: 12345, type: 'private' },
+          from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+          media_group_id: 'mg_audio_group',
+          voice: { file_id: 'v_group_1', file_unique_id: 'vu_1', duration: 4 },
+        },
+      });
+
+      expect(res.createdTasks).toHaveLength(1);
+      expect(transcriptionService.transcribeAudio).toHaveBeenCalledTimes(1);
+      expect(projectBoardService.createDraftItem).toHaveBeenCalledTimes(1);
+    });
+
+    it('should fall back gracefully to in-memory and create task when Redis throws in tryAcquireSeenMessage', async () => {
+      const mockRedisClient = {
+        set: jest.fn().mockRejectedValue(new Error('Upstash ECONNRESET')),
+        get: jest.fn().mockRejectedValue(new Error('Upstash ECONNRESET')),
+        rpush: jest.fn().mockRejectedValue(new Error('Upstash ECONNRESET')),
+        lrange: jest.fn().mockRejectedValue(new Error('Upstash ECONNRESET')),
+        expire: jest.fn().mockRejectedValue(new Error('Upstash ECONNRESET')),
+        eval: jest.fn().mockRejectedValue(new Error('Upstash ECONNRESET')),
+      };
+      (mockRedisReader as any).redis = mockRedisClient;
+
+      await service.setAwaitingTask(12345);
+      mockPhotoFetch('photos/redis_err.jpg', 962);
+
+      const res = await service.handleIncomingUpdate({
+        update_id: 580,
+        message: {
+          message_id: 5201,
+          date: 1720000000,
+          chat: { id: 12345, type: 'private' },
+          from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+          media_group_id: 'mg_redis_err',
+          caption: 'Задача при збої Redis',
+          photo: [{ file_id: 'f_re', file_unique_id: 'u_re', width: 800, height: 600 }],
+        },
+      });
+
+      expect(res.createdTasks).toHaveLength(1);
+      expect(projectBoardService.createDraftItem).toHaveBeenCalledTimes(1);
+    });
+
+    it('should preserve all previous photos when photo list expired and photoEntries are only in taskState', async () => {
+      await service.setAwaitingTask(12345);
+      (mockBlobService.upload as jest.Mock)
+        .mockResolvedValueOnce('https://blob.vercel-storage.com/tasks/p1-keep.jpg')
+        .mockResolvedValueOnce('https://blob.vercel-storage.com/tasks/p2-keep.jpg');
+
+      mockPhotoFetch('photos/p1_keep.jpg', 970);
+
+      await service.handleIncomingUpdate({
+        update_id: 590,
+        message: {
+          message_id: 5301,
+          date: 1720000000,
+          chat: { id: 12345, type: 'private' },
+          from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+          media_group_id: 'mg_expired_list',
+          caption: 'Перше фото',
+          photo: [{ file_id: 'fp1', file_unique_id: 'up1', width: 800, height: 600 }],
+        },
+      });
+
+      // Simulate expired photo list while taskState still exists in memory
+      const photosMap = (service as any).inMemoryMediaGroupPhotos as Map<string, any>;
+      photosMap.clear();
+
+      (global.fetch as jest.Mock)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: jest
+            .fn()
+            .mockResolvedValue({ ok: true, result: { file_path: 'photos/p2_keep.jpg' } }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          arrayBuffer: jest.fn().mockResolvedValue(new ArrayBuffer(16)),
+        });
+
+      await service.handleIncomingUpdate({
+        update_id: 591,
+        message: {
+          message_id: 5302,
+          date: 1720000001,
+          chat: { id: 12345, type: 'private' },
+          from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+          media_group_id: 'mg_expired_list',
+          photo: [{ file_id: 'fp2', file_unique_id: 'up2', width: 800, height: 600 }],
+        },
+      });
+
+      expect(projectBoardService.updateDraftItem).toHaveBeenCalledTimes(1);
+      const [, , updatedBody] = (projectBoardService.updateDraftItem as jest.Mock).mock.calls[0];
+      expect(updatedBody).toContain('https://blob.vercel-storage.com/tasks/p1-keep.jpg');
+      expect(updatedBody).toContain('https://blob.vercel-storage.com/tasks/p2-keep.jpg');
+    });
+
+    it('should merge distinct captions across photos in the same media group and update draft & confirmation', async () => {
+      await service.setAwaitingTask(12345);
+      (mockBlobService.upload as jest.Mock)
+        .mockResolvedValueOnce('https://blob.vercel-storage.com/tasks/cap1.jpg')
+        .mockResolvedValueOnce('https://blob.vercel-storage.com/tasks/cap2.jpg');
+
+      (llmService.callAndParseJSON as jest.Mock)
+        .mockResolvedValueOnce({ title: 'Перша назва', body: 'Перший опис' })
+        .mockResolvedValueOnce({
+          title: 'Обʼєднана назва',
+          body: 'Перший підпис\nДругий підпис',
+        });
+
+      mockPhotoFetch('photos/cap1.jpg', 980);
+
+      await service.handleIncomingUpdate({
+        update_id: 600,
+        message: {
+          message_id: 5401,
+          date: 1720000000,
+          chat: { id: 12345, type: 'private' },
+          from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+          media_group_id: 'mg_multi_caption',
+          caption: 'Перший підпис',
+          photo: [{ file_id: 'fc1', file_unique_id: 'uc1', width: 800, height: 600 }],
+        },
+      });
+
+      (global.fetch as jest.Mock)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: jest.fn().mockResolvedValue({ ok: true, result: { file_path: 'photos/cap2.jpg' } }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          arrayBuffer: jest.fn().mockResolvedValue(new ArrayBuffer(16)),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: jest.fn().mockResolvedValue({ ok: true }),
+        });
+
+      await service.handleIncomingUpdate({
+        update_id: 601,
+        message: {
+          message_id: 5402,
+          date: 1720000001,
+          chat: { id: 12345, type: 'private' },
+          from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+          media_group_id: 'mg_multi_caption',
+          caption: 'Другий підпис',
+          photo: [{ file_id: 'fc2', file_unique_id: 'uc2', width: 800, height: 600 }],
+        },
+      });
+
+      expect(llmService.callAndParseJSON).toHaveBeenNthCalledWith(
+        2,
+        expect.any(String),
+        expect.stringContaining('Перший підпис\nДругий підпис'),
+        expect.any(Object)
+      );
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/editMessageText'),
+        expect.any(Object)
+      );
+      expect(projectBoardService.updateDraftItem).toHaveBeenCalledWith(
+        'DI_mock_draft_id',
+        'Обʼєднана назва',
+        expect.stringContaining('Перший підпис\nДругий підпис')
+      );
     });
   });
 });

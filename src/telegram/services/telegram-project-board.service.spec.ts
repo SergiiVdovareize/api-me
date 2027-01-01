@@ -41,6 +41,9 @@ describe('TelegramProjectBoardService', () => {
             projectItem: {
               id: 'PVTI_123456789',
               databaseId: 1001,
+              content: {
+                id: 'DI_12345',
+              },
             },
           },
         },
@@ -50,6 +53,7 @@ describe('TelegramProjectBoardService', () => {
     const result = await service.createDraftItem('Test Title', 'Test Body');
     expect(result.itemId).toBe('PVTI_123456789');
     expect(result.databaseId).toBe(1001);
+    expect(result.draftIssueId).toBe('DI_12345');
     expect(result.url).toBe(
       'https://github.com/users/SergiiVdovareize/projects/4?pane=issue&itemId=1001'
     );
@@ -112,5 +116,68 @@ describe('TelegramProjectBoardService', () => {
     await expect(service.createDraftItem('Test', 'Body')).rejects.toThrow(
       'GitHub GraphQL mutation error: Project not found'
     );
+  });
+
+  describe('updateDraftItem', () => {
+    it('should skip update when token is not configured', async () => {
+      (configService.get as jest.Mock).mockReturnValue(undefined);
+      global.fetch = jest.fn();
+
+      await expect(
+        service.updateDraftItem('DI_123', 'Updated Title', 'Updated Body')
+      ).resolves.toBeUndefined();
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('should call GitHub GraphQL updateProjectV2DraftIssue mutation', async () => {
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: jest.fn().mockResolvedValue({
+          data: {
+            updateProjectV2DraftIssue: {
+              draftIssue: { id: 'DI_123' },
+            },
+          },
+        }),
+      } as any);
+
+      await service.updateDraftItem('DI_123', 'Updated Title', 'Updated Body');
+
+      expect(global.fetch).toHaveBeenCalledWith(
+        'https://api.github.com/graphql',
+        expect.objectContaining({
+          method: 'POST',
+          headers: expect.objectContaining({
+            Authorization: 'Bearer ghp_mock_token_123',
+          }),
+          body: expect.stringContaining('updateProjectV2DraftIssue'),
+        })
+      );
+    });
+
+    it('should throw an error when updateDraftItem receives non-ok HTTP status', async () => {
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 500,
+        text: jest.fn().mockResolvedValue('Internal Server Error'),
+      } as any);
+
+      await expect(service.updateDraftItem('DI_123', 'Title', 'Body')).rejects.toThrow(
+        'Failed to update draft issue: HTTP 500'
+      );
+    });
+
+    it('should throw an error when updateDraftItem receives GraphQL errors', async () => {
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: jest.fn().mockResolvedValue({
+          errors: [{ message: 'DraftIssue not found' }],
+        }),
+      } as any);
+
+      await expect(service.updateDraftItem('DI_123', 'Title', 'Body')).rejects.toThrow(
+        'GitHub GraphQL mutation error: DraftIssue not found'
+      );
+    });
   });
 });
