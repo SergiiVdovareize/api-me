@@ -1779,5 +1779,29 @@ describe('TelegramService', () => {
       expect(res.createdTasks).toHaveLength(0);
       expect(projectBoardService.createDraftItem).not.toHaveBeenCalled();
     });
+
+    it('should prune expired entries from in-memory fallback maps on write when threshold is reached', async () => {
+      const seenMap = (service as any).inMemorySeenMessages as Map<string, number>;
+      const past = Date.now() - 1000;
+      for (let i = 0; i < 100; i++) {
+        seenMap.set(`telegram:msg:seen:12345:${i}`, past);
+      }
+      expect(seenMap.size).toBe(100);
+
+      await service.setAwaitingTask(12345);
+      await service.handleIncomingUpdate({
+        update_id: 550,
+        message: {
+          message_id: 9999,
+          date: 1720000000,
+          chat: { id: 12345, type: 'private' },
+          from: { id: 12345, is_bot: false, first_name: 'Sergii' },
+          text: 'Тест очищення памʼяті',
+        },
+      });
+
+      expect(seenMap.size).toBe(1);
+      expect(seenMap.has('telegram:msg:seen:12345:9999')).toBe(true);
+    });
   });
 });

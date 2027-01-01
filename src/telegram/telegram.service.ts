@@ -26,6 +26,7 @@ const MEDIA_GROUP_ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 const MEDIA_GROUP_TTL_SECONDS = 120;
 const MEDIA_GROUP_LOCK_TTL_SECONDS = 35;
 const MEDIA_GROUP_LOCK_MAX_WAIT_MS = 26000;
+const IN_MEMORY_PRUNE_THRESHOLD = 100;
 
 interface MediaGroupPhotoEntry {
   messageId: number;
@@ -1446,9 +1447,13 @@ You MUST output ONLY a valid JSON object matching this structure:
 
     const now = Date.now();
     const expiry = this.inMemorySeenMessages.get(key);
-    if (expiry && expiry > now) {
-      return false;
+    if (expiry !== undefined) {
+      if (expiry > now) {
+        return false;
+      }
+      this.inMemorySeenMessages.delete(key);
     }
+    this.pruneExpiredEntries(this.inMemorySeenMessages, now);
     this.inMemorySeenMessages.set(key, now + MEDIA_GROUP_TTL_SECONDS * 1000);
     return true;
   }
@@ -1481,7 +1486,9 @@ You MUST output ONLY a valid JSON object matching this structure:
       return;
     }
 
-    this.inMemoryActiveMediaGroups.set(key, Date.now() + MEDIA_GROUP_TTL_SECONDS * 1000);
+    const now = Date.now();
+    this.pruneExpiredEntries(this.inMemoryActiveMediaGroups, now);
+    this.inMemoryActiveMediaGroups.set(key, now + MEDIA_GROUP_TTL_SECONDS * 1000);
   }
 
   private async appendMediaGroupPhoto(
@@ -1497,12 +1504,14 @@ You MUST output ONLY a valid JSON object matching this structure:
       return;
     }
 
+    const now = Date.now();
+    this.pruneExpiredEntries(this.inMemoryMediaGroupPhotos, now);
     const existing = this.inMemoryMediaGroupPhotos.get(key);
-    const entries = existing && existing.expiresAt > Date.now() ? existing.entries : [];
+    const entries = existing && existing.expiresAt > now ? existing.entries : [];
     entries.push(entry);
     this.inMemoryMediaGroupPhotos.set(key, {
       entries,
-      expiresAt: Date.now() + MEDIA_GROUP_TTL_SECONDS * 1000,
+      expiresAt: now + MEDIA_GROUP_TTL_SECONDS * 1000,
     });
   }
 
@@ -1548,9 +1557,11 @@ You MUST output ONLY a valid JSON object matching this structure:
       return;
     }
 
+    const now = Date.now();
+    this.pruneExpiredEntries(this.inMemoryMediaGroupCaptions, now);
     this.inMemoryMediaGroupCaptions.set(key, {
       caption,
-      expiresAt: Date.now() + MEDIA_GROUP_TTL_SECONDS * 1000,
+      expiresAt: now + MEDIA_GROUP_TTL_SECONDS * 1000,
     });
   }
 
@@ -1609,9 +1620,11 @@ You MUST output ONLY a valid JSON object matching this structure:
       return;
     }
 
+    const now = Date.now();
+    this.pruneExpiredEntries(this.inMemoryMediaGroupTasks, now);
     this.inMemoryMediaGroupTasks.set(key, {
       state: { ...state },
-      expiresAt: Date.now() + MEDIA_GROUP_TTL_SECONDS * 1000,
+      expiresAt: now + MEDIA_GROUP_TTL_SECONDS * 1000,
     });
   }
 
@@ -1633,6 +1646,7 @@ You MUST output ONLY a valid JSON object matching this structure:
         if (res === 'OK') return true;
       } else {
         const now = Date.now();
+        this.pruneExpiredEntries(this.inMemoryMediaGroupLocks, now);
         const existing = this.inMemoryMediaGroupLocks.get(lockKey);
         if (!existing || existing.expiresAt <= now) {
           this.inMemoryMediaGroupLocks.set(lockKey, {
@@ -1675,6 +1689,20 @@ You MUST output ONLY a valid JSON object matching this structure:
     const existing = this.inMemoryMediaGroupLocks.get(lockKey);
     if (existing?.token === lockToken) {
       this.inMemoryMediaGroupLocks.delete(lockKey);
+    }
+  }
+
+  private pruneExpiredEntries<K, V extends number | { expiresAt: number }>(
+    map: Map<K, V>,
+    now = Date.now(),
+    threshold = IN_MEMORY_PRUNE_THRESHOLD
+  ): void {
+    if (map.size < threshold) return;
+    for (const [key, val] of map.entries()) {
+      const expiresAt = typeof val === 'number' ? val : val.expiresAt;
+      if (expiresAt <= now) {
+        map.delete(key);
+      }
     }
   }
 
