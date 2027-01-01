@@ -22,6 +22,26 @@ function escapeHtml(text: string): string {
   return (text || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+const MEDIA_GROUP_ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
+const MEDIA_GROUP_TTL_SECONDS = 120;
+const MEDIA_GROUP_LOCK_TTL_SECONDS = 35;
+const MEDIA_GROUP_LOCK_MAX_WAIT_MS = 26000;
+
+interface MediaGroupPhotoEntry {
+  messageId: number;
+  url: string;
+}
+
+interface MediaGroupTaskState {
+  itemId: string;
+  draftIssueId?: string;
+  url: string;
+  title: string;
+  structuredBody: string;
+  hasCaption: boolean;
+  confirmationMessageId?: number;
+}
+
 const KEYBOARDS = {
   mainMenu: {
     inline_keyboard: [
@@ -57,6 +77,24 @@ export class TelegramService implements OnModuleInit {
   private readonly inMemoryAwaitingDeviceRename = new Map<
     number | string,
     { deviceId: string | number; expiresAt: number }
+  >();
+  private readonly inMemorySeenMessages = new Map<string, number>();
+  private readonly inMemoryActiveMediaGroups = new Map<string, number>();
+  private readonly inMemoryMediaGroupPhotos = new Map<
+    string,
+    { entries: MediaGroupPhotoEntry[]; expiresAt: number }
+  >();
+  private readonly inMemoryMediaGroupCaptions = new Map<
+    string,
+    { caption: string; expiresAt: number }
+  >();
+  private readonly inMemoryMediaGroupTasks = new Map<
+    string,
+    { state: MediaGroupTaskState; expiresAt: number }
+  >();
+  private readonly inMemoryMediaGroupLocks = new Map<
+    string,
+    { token: string; expiresAt: number }
   >();
 
   constructor(
@@ -463,14 +501,36 @@ export class TelegramService implements OnModuleInit {
       return { processed: 1, createdTasks: [] };
     }
 
-    // 7. Verification of Variant A: is the user currently awaiting task input?
+    // 6.7. Early idempotency / dedup in task-creation flow (prevents duplicate Blob uploads or tasks on webhook retries)
+    if (message.message_id !== undefined) {
+      const acquired = await this.tryAcquireSeenMessage(chatId, message.message_id);
+      if (!acquired) {
+        this.logger.debug(
+          `Duplicate Telegram message ${message.message_id} in chat ${chatId}. Skipping.`
+        );
+        return { processed: 1, createdTasks: [] };
+      }
+    }
+
+    const rawMediaGroupId = message.media_group_id;
+    const mediaGroupId =
+      rawMediaGroupId && MEDIA_GROUP_ID_REGEX.test(rawMediaGroupId) ? rawMediaGroupId : undefined;
+
+    // 7. Verification of Variant A: is the user currently awaiting task input or continuing an active media group?
     const isAwaiting = await this.isAwaitingTask(chatId);
-    if (!isAwaiting) {
+    const isActiveGroup = mediaGroupId
+      ? await this.hasActiveMediaGroup(chatId, mediaGroupId)
+      : false;
+    if (!isAwaiting && !isActiveGroup) {
       await this.sendMessage(
         chatId,
         'ℹ️ Щоб створити задачу, спочатку виберіть команду /task у меню або скористайтесь /menu.'
       );
       return { processed: 1, createdTasks: [] };
+    }
+
+    if (mediaGroupId) {
+      await this.setActiveMediaGroup(chatId, mediaGroupId);
     }
 
     // Clear awaiting state since input is now received
@@ -494,6 +554,132 @@ export class TelegramService implements OnModuleInit {
         } catch (photoErr: any) {
           this.logger.warn(`Failed to process photo attachment: ${photoErr.message}`);
         }
+      }
+    }
+
+    // 8.5. Media group aggregation flow (multi-photo album -> single GitHub draft task)
+    if (mediaGroupId) {
+      if (attachedImageUrl) {
+        await this.appendMediaGroupPhoto(chatId, mediaGroupId, {
+          messageId: message.message_id,
+          url: attachedImageUrl,
+        });
+      }
+      if (textTrimmed) {
+        await this.writeMediaGroupCaption(chatId, mediaGroupId, textTrimmed);
+      }
+
+      const lockToken = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      const lockAcquired = await this.acquireMediaGroupLock(chatId, mediaGroupId, lockToken);
+      if (!lockAcquired) {
+        this.logger.error(
+          `Timed out waiting for media group lock (${chatId}:${mediaGroupId}). Skipping to avoid duplicate task.`
+        );
+        return { processed: 1, createdTasks: [] };
+      }
+
+      try {
+        const taskState = await this.readMediaGroupTaskState(chatId, mediaGroupId);
+        const photoEntries = await this.readMediaGroupPhotos(chatId, mediaGroupId);
+        const urls = this.dedupeAndSortPhotos(photoEntries);
+        const imagesSection = this.formatImagesSection(urls);
+
+        if (!taskState) {
+          const caption =
+            textTrimmed || (await this.readMediaGroupCaption(chatId, mediaGroupId)) || '';
+          if (!caption && urls.length === 0) {
+            await this.sendMessage(
+              chatId,
+              '⚠️ Не вдалося розпізнати текст, фото або аудіо. Спробуйте ще раз через /task.'
+            );
+            return { processed: 1, createdTasks: [] };
+          }
+
+          const rawContent = caption || 'Задача зі знімком екрана / фотографією';
+          this.logger.log(
+            `Structuring media-group task for ${senderLabel}: "${rawContent.slice(0, 80)}..."`
+          );
+          const structured = await this.structureTaskWithLlm(rawContent);
+          const finalBody = structured.body + imagesSection;
+
+          const created = await this.projectBoardService.createDraftItem(
+            structured.title,
+            finalBody
+          );
+          const confirmationText = this.buildTaskConfirmationText(structured.title, created.url);
+          const sentMsg = await this.sendMessage(chatId, confirmationText, {
+            parse_mode: 'Markdown',
+            reply_markup: {
+              inline_keyboard: [[{ text: '❌ Завершити', callback_data: 'action_task_cancel' }]],
+            },
+          });
+
+          const newState: MediaGroupTaskState = {
+            itemId: created.itemId,
+            draftIssueId: created.draftIssueId,
+            url: created.url,
+            title: structured.title,
+            structuredBody: structured.body,
+            hasCaption: Boolean(caption),
+            confirmationMessageId: sentMsg?.messageId,
+          };
+          await this.writeMediaGroupTaskState(chatId, mediaGroupId, newState);
+          await this.setAwaitingTask(chatId);
+
+          createdTasks.push({
+            title: structured.title,
+            itemId: created.itemId,
+            senderId: senderId?.toString() || '',
+            username,
+            url: created.url,
+          });
+
+          return { processed: 1, createdTasks };
+        }
+
+        // Subsequent photo/caption in an existing media group: update existing draft item
+        if (!taskState.hasCaption && textTrimmed) {
+          const structured = await this.structureTaskWithLlm(textTrimmed);
+          taskState.title = structured.title;
+          taskState.structuredBody = structured.body;
+          taskState.hasCaption = true;
+
+          if (taskState.confirmationMessageId) {
+            const updatedConfirmationText = this.buildTaskConfirmationText(
+              taskState.title,
+              taskState.url
+            );
+            await this.editMessageText(
+              chatId,
+              taskState.confirmationMessageId,
+              updatedConfirmationText,
+              {
+                parse_mode: 'Markdown',
+                reply_markup: {
+                  inline_keyboard: [
+                    [{ text: '❌ Завершити', callback_data: 'action_task_cancel' }],
+                  ],
+                },
+              }
+            );
+          }
+        }
+
+        const finalBody = taskState.structuredBody + imagesSection;
+        if (taskState.draftIssueId) {
+          await this.projectBoardService.updateDraftItem(
+            taskState.draftIssueId,
+            taskState.title,
+            finalBody
+          );
+        }
+
+        await this.writeMediaGroupTaskState(chatId, mediaGroupId, taskState);
+        await this.setAwaitingTask(chatId);
+
+        return { processed: 1, createdTasks: [] };
+      } finally {
+        await this.releaseMediaGroupLock(chatId, mediaGroupId, lockToken);
       }
     }
 
@@ -536,7 +722,7 @@ export class TelegramService implements OnModuleInit {
 
     let finalBody = structured.body;
     if (attachedImageUrl) {
-      finalBody += `\n\n### 🖼️ Прикріплене зображення\n![Прикріплене зображення](${attachedImageUrl})`;
+      finalBody += this.formatImagesSection([attachedImageUrl]);
     }
 
     // 11. Create Draft Item on GitHub Project Board #4
@@ -552,10 +738,7 @@ export class TelegramService implements OnModuleInit {
     // 12. Keep awaiting mode active (+5 minutes) so the user can immediately add another task
     await this.setAwaitingTask(chatId);
 
-    const confirmationText =
-      `📌 *${structured.title}*\n\n` +
-      `🔗 [Відкрити задачу](${created.url})\n\n` +
-      `🎙️ *Можете одразу надсилати наступну задачу* _(тайм-аут оновлено на 5 хвилин, або /cancel для виходу)_`;
+    const confirmationText = this.buildTaskConfirmationText(structured.title, created.url);
 
     await this.sendMessage(chatId, confirmationText, {
       reply_markup: {
@@ -998,39 +1181,44 @@ export class TelegramService implements OnModuleInit {
   }
 
   /**
-   * Formats raw dictation into a structured task specification using LLM.
+   * Formats raw dictation into a structured task specification using LLM
+   * while preserving original wording and making only minimal corrections.
    */
   async structureTaskWithLlm(dictation: string): Promise<StructuredTaskResult> {
-    const systemPrompt = `You are an attentive assistant that captures thoughts, ideas, and tasks from spoken voice notes or text dictation.
-Your goal is to clearly record and structure the author's thoughts WITHOUT losing their core idea and WITHOUT over-engineering.
+    const systemPrompt = `You are a careful assistant that captures tasks from spoken voice notes or text dictation.
+Your goal is to preserve the user's original wording, meaning, and details as intact as possible, making ONLY minimal corrections.
 
 CRITICAL RULES:
-1. LANGUAGE: Keep EVERYTHING in the EXACT SAME LANGUAGE as the user's dictation (e.g. if Ukrainian, output title and body in Ukrainian; if English, in English). Never translate to another language.
-2. TITLE: A concise, highly informative title in Conventional Commits format (e.g. "feat(auth): add Google OAuth", "fix(api): handle null in price parser", "docs: update deployment instructions"). Max 70 characters.
-3. BODY: Format the task body using clean GitHub Flavored Markdown with the following structure:
-   - ## Огляд / Overview: 1-3 sentences stating what needs to be done and why.
-   - ## Завдання / Objectives: bulleted list of clear, actionable checklist items (- [ ] ...).
-   - ## Контекст / Details: any technical details, services mentioned, constraints, URLs, or background context.
-   Do not add unnecessary boilerplate or fabricated details not mentioned by the author.
+1. LANGUAGE: Keep BOTH "title" and "body" in the EXACT SAME LANGUAGE as the user's input (e.g. Ukrainian if dictated in Ukrainian, English if in English). Never translate to another language.
+2. TITLE: A short, clear phrase (max 70-80 characters) derived directly from the user's own words.
+   - FORBIDDEN: Do NOT use Conventional Commits prefixes ("feat:", "fix:", "chore:", "docs:", "feat(...):", etc.) or any artificial tags/prefixes.
+3. BODY: Preserve the user's original wording, meaning, and details as intact as possible.
+   - ONLY fix obvious grammar, spelling, punctuation, and speech-to-text (STT) transcription errors, and form clean sentences/paragraphs.
+   - FORBIDDEN: Do NOT use template sections ("## Огляд", "## Overview", "## Завдання", "## Objectives", "## Контекст", "## Details", "## Суть ідеї"), "- [ ]" checklists, or bot footers.
+   - Do NOT paraphrase, summarize into checklists, add unmentioned context, or invent action steps.
 
 RESPONSE FORMAT:
 You MUST output ONLY a valid JSON object matching this structure:
 {
-  "title": "conventional commit title",
-  "body": "formatted markdown body"
+  "title": "short clear title in the same language as input",
+  "body": "minimally corrected original text"
 }`;
 
-    const userPrompt = `Here is the user's raw dictation to structure into a task:\n\n"${dictation}"`;
+    const userPrompt = `Here is the user's raw dictation:\n\n"${dictation}"`;
 
     try {
       const parsed = await this.llmService.callAndParseJSON<StructuredTaskResult>(
         systemPrompt,
         userPrompt,
-        { temperature: 0.2 }
+        { temperature: 0.1 }
       );
 
-      if (parsed?.title && parsed?.body) {
-        return parsed;
+      if (typeof parsed?.title === 'string' && typeof parsed?.body === 'string') {
+        const trimmedTitle = parsed.title.trim();
+        const trimmedBody = parsed.body.trim();
+        if (trimmedTitle && trimmedBody) {
+          return { title: trimmedTitle, body: trimmedBody };
+        }
       }
     } catch (err: any) {
       this.logger.warn(
@@ -1038,11 +1226,12 @@ You MUST output ONLY a valid JSON object matching this structure:
       );
     }
 
-    // Fallback: simple line split if LLM fails
-    const firstLine = dictation.split('\n')[0].trim().slice(0, 80);
+    // Fallback: preserve original dictation with first line as title
+    const trimmedDictation = dictation.trim();
+    const firstLine = trimmedDictation.split('\n')[0]?.trim().slice(0, 80);
     return {
       title: firstLine || 'Нова задача',
-      body: `## Суть ідеї\n${dictation}\n\n---\n*Task dictated via Telegram bot.*`,
+      body: trimmedDictation,
     };
   }
 
@@ -1164,7 +1353,7 @@ You MUST output ONLY a valid JSON object matching this structure:
       parse_mode?: string;
       reply_markup?: TelegramInlineKeyboardMarkup | TelegramReplyKeyboardMarkup;
     } = { parse_mode: 'Markdown' }
-  ): Promise<{ messageId?: number; chatId?: string | number } | void> {
+  ): Promise<{ messageId?: number; chatId?: string | number } | undefined> {
     const token = this.getBotToken();
     if (!token) {
       this.logger.warn(
@@ -1207,11 +1396,22 @@ You MUST output ONLY a valid JSON object matching this structure:
             if (options.reply_markup) {
               fallbackPayload.reply_markup = options.reply_markup;
             }
-            await fetch(url, {
+            const fallbackRes = await fetch(url, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(fallbackPayload),
             });
+            if (fallbackRes.ok) {
+              try {
+                const fallbackData = (await fallbackRes.json()) as any;
+                return {
+                  messageId: fallbackData?.result?.message_id,
+                  chatId: fallbackData?.result?.chat?.id,
+                };
+              } catch {
+                // ignore json parse error
+              }
+            }
           } catch {
             // ignore retry error
           }
@@ -1231,5 +1431,287 @@ You MUST output ONLY a valid JSON object matching this structure:
     } catch (err: any) {
       this.logger.error(`Error sending Telegram message: ${err.message}`);
     }
+  }
+
+  private async tryAcquireSeenMessage(
+    chatId: number | string,
+    messageId: number
+  ): Promise<boolean> {
+    const key = `telegram:msg:seen:${chatId}:${messageId}`;
+    const redis = this.redisReader?.redis;
+    if (redis) {
+      const res = await redis.set(key, '1', { nx: true, ex: MEDIA_GROUP_TTL_SECONDS });
+      return res === 'OK';
+    }
+
+    const now = Date.now();
+    const expiry = this.inMemorySeenMessages.get(key);
+    if (expiry && expiry > now) {
+      return false;
+    }
+    this.inMemorySeenMessages.set(key, now + MEDIA_GROUP_TTL_SECONDS * 1000);
+    return true;
+  }
+
+  private async hasActiveMediaGroup(
+    chatId: number | string,
+    mediaGroupId?: string
+  ): Promise<boolean> {
+    if (!mediaGroupId) return false;
+    const key = `telegram:mg:active:${chatId}:${mediaGroupId}`;
+    const redis = this.redisReader?.redis;
+    if (redis) {
+      const val = await redis.get(key);
+      return Boolean(val);
+    }
+
+    const expiry = this.inMemoryActiveMediaGroups.get(key);
+    if (expiry && expiry > Date.now()) {
+      return true;
+    }
+    this.inMemoryActiveMediaGroups.delete(key);
+    return false;
+  }
+
+  private async setActiveMediaGroup(chatId: number | string, mediaGroupId: string): Promise<void> {
+    const key = `telegram:mg:active:${chatId}:${mediaGroupId}`;
+    const redis = this.redisReader?.redis;
+    if (redis) {
+      await redis.set(key, '1', { ex: MEDIA_GROUP_TTL_SECONDS });
+      return;
+    }
+
+    this.inMemoryActiveMediaGroups.set(key, Date.now() + MEDIA_GROUP_TTL_SECONDS * 1000);
+  }
+
+  private async appendMediaGroupPhoto(
+    chatId: number | string,
+    mediaGroupId: string,
+    entry: MediaGroupPhotoEntry
+  ): Promise<void> {
+    const key = `telegram:mg:photos:${chatId}:${mediaGroupId}`;
+    const redis = this.redisReader?.redis;
+    if (redis) {
+      await redis.rpush(key, JSON.stringify(entry));
+      await redis.expire(key, MEDIA_GROUP_TTL_SECONDS);
+      return;
+    }
+
+    const existing = this.inMemoryMediaGroupPhotos.get(key);
+    const entries = existing && existing.expiresAt > Date.now() ? existing.entries : [];
+    entries.push(entry);
+    this.inMemoryMediaGroupPhotos.set(key, {
+      entries,
+      expiresAt: Date.now() + MEDIA_GROUP_TTL_SECONDS * 1000,
+    });
+  }
+
+  private async readMediaGroupPhotos(
+    chatId: number | string,
+    mediaGroupId: string
+  ): Promise<MediaGroupPhotoEntry[]> {
+    const key = `telegram:mg:photos:${chatId}:${mediaGroupId}`;
+    const redis = this.redisReader?.redis;
+    if (redis) {
+      const rawList = await redis.lrange(key, 0, -1);
+      const parsed: MediaGroupPhotoEntry[] = [];
+      for (const item of rawList || []) {
+        try {
+          const obj = typeof item === 'string' ? JSON.parse(item) : item;
+          if (obj && typeof obj.url === 'string' && typeof obj.messageId === 'number') {
+            parsed.push({ messageId: obj.messageId, url: obj.url });
+          }
+        } catch {
+          // ignore malformed entry
+        }
+      }
+      return parsed;
+    }
+
+    const existing = this.inMemoryMediaGroupPhotos.get(key);
+    if (existing && existing.expiresAt > Date.now()) {
+      return [...existing.entries];
+    }
+    this.inMemoryMediaGroupPhotos.delete(key);
+    return [];
+  }
+
+  private async writeMediaGroupCaption(
+    chatId: number | string,
+    mediaGroupId: string,
+    caption: string
+  ): Promise<void> {
+    const key = `telegram:mg:caption:${chatId}:${mediaGroupId}`;
+    const redis = this.redisReader?.redis;
+    if (redis) {
+      await redis.set(key, caption, { ex: MEDIA_GROUP_TTL_SECONDS });
+      return;
+    }
+
+    this.inMemoryMediaGroupCaptions.set(key, {
+      caption,
+      expiresAt: Date.now() + MEDIA_GROUP_TTL_SECONDS * 1000,
+    });
+  }
+
+  private async readMediaGroupCaption(
+    chatId: number | string,
+    mediaGroupId: string
+  ): Promise<string | null> {
+    const key = `telegram:mg:caption:${chatId}:${mediaGroupId}`;
+    const redis = this.redisReader?.redis;
+    if (redis) {
+      const val = await redis.get<string>(key);
+      return typeof val === 'string' ? val : null;
+    }
+
+    const existing = this.inMemoryMediaGroupCaptions.get(key);
+    if (existing && existing.expiresAt > Date.now()) {
+      return existing.caption;
+    }
+    this.inMemoryMediaGroupCaptions.delete(key);
+    return null;
+  }
+
+  private async readMediaGroupTaskState(
+    chatId: number | string,
+    mediaGroupId: string
+  ): Promise<MediaGroupTaskState | null> {
+    const key = `telegram:mg:task:${chatId}:${mediaGroupId}`;
+    const redis = this.redisReader?.redis;
+    if (redis) {
+      const raw = await redis.get(key);
+      if (!raw) return null;
+      try {
+        return (typeof raw === 'string' ? JSON.parse(raw) : raw) as MediaGroupTaskState;
+      } catch {
+        return null;
+      }
+    }
+
+    const existing = this.inMemoryMediaGroupTasks.get(key);
+    if (existing && existing.expiresAt > Date.now()) {
+      return { ...existing.state };
+    }
+    this.inMemoryMediaGroupTasks.delete(key);
+    return null;
+  }
+
+  private async writeMediaGroupTaskState(
+    chatId: number | string,
+    mediaGroupId: string,
+    state: MediaGroupTaskState
+  ): Promise<void> {
+    const key = `telegram:mg:task:${chatId}:${mediaGroupId}`;
+    const redis = this.redisReader?.redis;
+    if (redis) {
+      await redis.set(key, JSON.stringify(state), { ex: MEDIA_GROUP_TTL_SECONDS });
+      return;
+    }
+
+    this.inMemoryMediaGroupTasks.set(key, {
+      state: { ...state },
+      expiresAt: Date.now() + MEDIA_GROUP_TTL_SECONDS * 1000,
+    });
+  }
+
+  private async acquireMediaGroupLock(
+    chatId: number | string,
+    mediaGroupId: string,
+    lockToken: string
+  ): Promise<boolean> {
+    const lockKey = `telegram:mg:lock:${chatId}:${mediaGroupId}`;
+    const deadline = Date.now() + MEDIA_GROUP_LOCK_MAX_WAIT_MS;
+    const redis = this.redisReader?.redis;
+
+    while (true) {
+      if (redis) {
+        const res = await redis.set(lockKey, lockToken, {
+          nx: true,
+          ex: MEDIA_GROUP_LOCK_TTL_SECONDS,
+        });
+        if (res === 'OK') return true;
+      } else {
+        const now = Date.now();
+        const existing = this.inMemoryMediaGroupLocks.get(lockKey);
+        if (!existing || existing.expiresAt <= now) {
+          this.inMemoryMediaGroupLocks.set(lockKey, {
+            token: lockToken,
+            expiresAt: now + MEDIA_GROUP_LOCK_TTL_SECONDS * 1000,
+          });
+          return true;
+        }
+      }
+
+      if (Date.now() >= deadline) {
+        return false;
+      }
+
+      const backoffMs = 250 + Math.floor(Math.random() * 100);
+      await new Promise(resolve => setTimeout(resolve, backoffMs));
+    }
+  }
+
+  private async releaseMediaGroupLock(
+    chatId: number | string,
+    mediaGroupId: string,
+    lockToken: string
+  ): Promise<void> {
+    const lockKey = `telegram:mg:lock:${chatId}:${mediaGroupId}`;
+    const redis = this.redisReader?.redis;
+    if (redis) {
+      try {
+        await redis.eval(
+          "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+          [lockKey],
+          [lockToken]
+        );
+      } catch (err: any) {
+        this.logger.warn(`Failed to release media group lock (${lockKey}): ${err.message}`);
+      }
+      return;
+    }
+
+    const existing = this.inMemoryMediaGroupLocks.get(lockKey);
+    if (existing?.token === lockToken) {
+      this.inMemoryMediaGroupLocks.delete(lockKey);
+    }
+  }
+
+  private dedupeAndSortPhotos(entries: MediaGroupPhotoEntry[]): string[] {
+    const sorted = [...entries].sort((a, b) => a.messageId - b.messageId);
+    const seenIds = new Set<number>();
+    const seenUrls = new Set<string>();
+    const urls: string[] = [];
+
+    for (const entry of sorted) {
+      if (seenIds.has(entry.messageId) || seenUrls.has(entry.url)) {
+        continue;
+      }
+      seenIds.add(entry.messageId);
+      seenUrls.add(entry.url);
+      urls.push(entry.url);
+    }
+
+    return urls;
+  }
+
+  private formatImagesSection(urls: string[]): string {
+    if (urls.length === 0) return '';
+    if (urls.length === 1) {
+      return `\n\n### 🖼️ Прикріплене зображення\n![Прикріплене зображення](${urls[0]})`;
+    }
+    return (
+      '\n\n### 🖼️ Прикріплені зображення\n' +
+      urls.map((u, i) => `![Зображення ${i + 1}](${u})`).join('\n')
+    );
+  }
+
+  private buildTaskConfirmationText(title: string, url: string): string {
+    return (
+      `📌 *${title}*\n\n` +
+      `🔗 [Відкрити задачу](${url})\n\n` +
+      `🎙️ *Можете одразу надсилати наступну задачу* _(тайм-аут оновлено на 5 хвилин, або /cancel для виходу)_`
+    );
   }
 }

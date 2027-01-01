@@ -54,6 +54,7 @@ export interface TelegramMessage {
   audio?: TelegramAudio;
   caption?: string;
   photo?: TelegramPhotoSize[];
+  media_group_id?: string;
 }
 
 export interface TelegramInlineKeyboardButton {
@@ -108,6 +109,7 @@ export interface StructuredTaskResult {
 export interface CreatedDraftItemResult {
   itemId: string;
   databaseId?: number;
+  draftIssueId?: string;
   url: string;
 }
 
