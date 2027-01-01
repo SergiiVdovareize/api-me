@@ -40,6 +40,8 @@ interface MediaGroupTaskState {
   title: string;
   structuredBody: string;
   hasCaption: boolean;
+  captions?: string[];
+  photoEntries?: MediaGroupPhotoEntry[];
   confirmationMessageId?: number;
 }
 
@@ -502,20 +504,12 @@ export class TelegramService implements OnModuleInit {
       return { processed: 1, createdTasks: [] };
     }
 
-    // 6.7. Early idempotency / dedup in task-creation flow (prevents duplicate Blob uploads or tasks on webhook retries)
-    if (message.message_id !== undefined) {
-      const acquired = await this.tryAcquireSeenMessage(chatId, message.message_id);
-      if (!acquired) {
-        this.logger.debug(
-          `Duplicate Telegram message ${message.message_id} in chat ${chatId}. Skipping.`
-        );
-        return { processed: 1, createdTasks: [] };
-      }
-    }
-
+    const hasPhoto = Array.isArray(message.photo) && message.photo.length > 0;
     const rawMediaGroupId = message.media_group_id;
     const mediaGroupId =
-      rawMediaGroupId && MEDIA_GROUP_ID_REGEX.test(rawMediaGroupId) ? rawMediaGroupId : undefined;
+      hasPhoto && rawMediaGroupId && MEDIA_GROUP_ID_REGEX.test(rawMediaGroupId)
+        ? rawMediaGroupId
+        : undefined;
 
     // 7. Verification of Variant A: is the user currently awaiting task input or continuing an active media group?
     const isAwaiting = await this.isAwaitingTask(chatId);
@@ -530,6 +524,17 @@ export class TelegramService implements OnModuleInit {
       return { processed: 1, createdTasks: [] };
     }
 
+    // 7.5. Idempotency / dedup in task-creation flow (after admission check so rejected messages don't block edited_message)
+    if (message.message_id !== undefined) {
+      const acquired = await this.tryAcquireSeenMessage(chatId, message.message_id);
+      if (!acquired) {
+        this.logger.debug(
+          `Duplicate Telegram message ${message.message_id} in chat ${chatId}. Skipping.`
+        );
+        return { processed: 1, createdTasks: [] };
+      }
+    }
+
     if (mediaGroupId) {
       await this.setActiveMediaGroup(chatId, mediaGroupId);
     }
@@ -539,8 +544,8 @@ export class TelegramService implements OnModuleInit {
 
     // 8. Extract attached photo (if present) and upload to Blob
     let attachedImageUrl: string | null = null;
-    if (message.photo && Array.isArray(message.photo) && message.photo.length > 0) {
-      const largestPhoto = message.photo[message.photo.length - 1];
+    if (hasPhoto) {
+      const largestPhoto = message.photo![message.photo!.length - 1];
       if (largestPhoto?.file_id) {
         this.logger.log(
           `Received photo from ${senderLabel} (file ID: ${largestPhoto.file_id}). Downloading...`
@@ -573,16 +578,29 @@ export class TelegramService implements OnModuleInit {
       const lockToken = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
       const lockAcquired = await this.acquireMediaGroupLock(chatId, mediaGroupId, lockToken);
       if (!lockAcquired) {
-        this.logger.error(
+        this.logger.warn(
           `Timed out waiting for media group lock (${chatId}:${mediaGroupId}). Skipping to avoid duplicate task.`
+        );
+        await this.setAwaitingTask(chatId);
+        await this.sendMessage(
+          chatId,
+          '⚠️ Не вдалося прикріпити фото через тайм-аут обробки альбому. Спробуйте надіслати його ще раз.'
         );
         return { processed: 1, createdTasks: [] };
       }
 
       try {
         const taskState = await this.readMediaGroupTaskState(chatId, mediaGroupId);
-        const photoEntries = await this.readMediaGroupPhotos(chatId, mediaGroupId);
-        const urls = this.dedupeAndSortPhotos(photoEntries);
+        const listPhotoEntries = await this.readMediaGroupPhotos(chatId, mediaGroupId);
+        const mergedPhotoEntries: MediaGroupPhotoEntry[] = [
+          ...(taskState?.photoEntries ?? []),
+          ...listPhotoEntries,
+          ...(attachedImageUrl && message.message_id !== undefined
+            ? [{ messageId: message.message_id, url: attachedImageUrl }]
+            : []),
+        ];
+        const dedupedPhotoEntries = this.dedupeAndSortPhotoEntries(mergedPhotoEntries);
+        const urls = dedupedPhotoEntries.map(entry => entry.url);
         const imagesSection = this.formatImagesSection(urls);
 
         if (!taskState) {
@@ -622,9 +640,18 @@ export class TelegramService implements OnModuleInit {
             title: structured.title,
             structuredBody: structured.body,
             hasCaption: Boolean(caption),
+            captions: caption ? [caption] : [],
+            photoEntries: dedupedPhotoEntries,
             confirmationMessageId: sentMsg?.messageId,
           };
-          await this.writeMediaGroupTaskState(chatId, mediaGroupId, newState);
+          try {
+            await this.writeMediaGroupTaskState(chatId, mediaGroupId, newState);
+          } catch (stateErr: any) {
+            this.logger.warn(
+              `Failed to persist media group task state (${chatId}:${mediaGroupId}), falling back to in-memory: ${stateErr.message}`
+            );
+            this.writeInMemoryMediaGroupTaskState(chatId, mediaGroupId, newState);
+          }
           await this.setAwaitingTask(chatId);
 
           createdTasks.push({
@@ -639,11 +666,23 @@ export class TelegramService implements OnModuleInit {
         }
 
         // Subsequent photo/caption in an existing media group: update existing draft item
-        if (!taskState.hasCaption && textTrimmed) {
-          const structured = await this.structureTaskWithLlm(textTrimmed);
+        let captionToRestructure: string | undefined;
+        if (textTrimmed) {
+          const existingCaptions = taskState.captions ?? [];
+          if (!taskState.hasCaption) {
+            taskState.captions = [textTrimmed];
+            taskState.hasCaption = true;
+            captionToRestructure = textTrimmed;
+          } else if (!existingCaptions.includes(textTrimmed)) {
+            taskState.captions = [...existingCaptions, textTrimmed];
+            captionToRestructure = taskState.captions.join('\n');
+          }
+        }
+
+        if (captionToRestructure) {
+          const structured = await this.structureTaskWithLlm(captionToRestructure);
           taskState.title = structured.title;
           taskState.structuredBody = structured.body;
-          taskState.hasCaption = true;
 
           if (taskState.confirmationMessageId) {
             const updatedConfirmationText = this.buildTaskConfirmationText(
@@ -666,6 +705,7 @@ export class TelegramService implements OnModuleInit {
           }
         }
 
+        taskState.photoEntries = dedupedPhotoEntries;
         const finalBody = taskState.structuredBody + imagesSection;
         if (taskState.draftIssueId) {
           await this.projectBoardService.updateDraftItem(
@@ -675,7 +715,14 @@ export class TelegramService implements OnModuleInit {
           );
         }
 
-        await this.writeMediaGroupTaskState(chatId, mediaGroupId, taskState);
+        try {
+          await this.writeMediaGroupTaskState(chatId, mediaGroupId, taskState);
+        } catch (stateErr: any) {
+          this.logger.warn(
+            `Failed to update media group task state (${chatId}:${mediaGroupId}), falling back to in-memory: ${stateErr.message}`
+          );
+          this.writeInMemoryMediaGroupTaskState(chatId, mediaGroupId, taskState);
+        }
         await this.setAwaitingTask(chatId);
 
         return { processed: 1, createdTasks: [] };
@@ -1441,8 +1488,14 @@ You MUST output ONLY a valid JSON object matching this structure:
     const key = `telegram:msg:seen:${chatId}:${messageId}`;
     const redis = this.redisReader?.redis;
     if (redis) {
-      const res = await redis.set(key, '1', { nx: true, ex: MEDIA_GROUP_TTL_SECONDS });
-      return res === 'OK';
+      try {
+        const res = await redis.set(key, '1', { nx: true, ex: MEDIA_GROUP_TTL_SECONDS });
+        return res === 'OK';
+      } catch (err: any) {
+        this.logger.warn(
+          `Redis error in tryAcquireSeenMessage (${key}), falling back to in-memory: ${err.message}`
+        );
+      }
     }
 
     const now = Date.now();
@@ -1466,8 +1519,14 @@ You MUST output ONLY a valid JSON object matching this structure:
     const key = `telegram:mg:active:${chatId}:${mediaGroupId}`;
     const redis = this.redisReader?.redis;
     if (redis) {
-      const val = await redis.get(key);
-      return Boolean(val);
+      try {
+        const val = await redis.get(key);
+        if (val) return true;
+      } catch (err: any) {
+        this.logger.warn(
+          `Redis error in hasActiveMediaGroup (${key}), falling back to in-memory: ${err.message}`
+        );
+      }
     }
 
     const expiry = this.inMemoryActiveMediaGroups.get(key);
@@ -1482,8 +1541,14 @@ You MUST output ONLY a valid JSON object matching this structure:
     const key = `telegram:mg:active:${chatId}:${mediaGroupId}`;
     const redis = this.redisReader?.redis;
     if (redis) {
-      await redis.set(key, '1', { ex: MEDIA_GROUP_TTL_SECONDS });
-      return;
+      try {
+        await redis.set(key, '1', { ex: MEDIA_GROUP_TTL_SECONDS });
+        return;
+      } catch (err: any) {
+        this.logger.warn(
+          `Redis error in setActiveMediaGroup (${key}), falling back to in-memory: ${err.message}`
+        );
+      }
     }
 
     const now = Date.now();
@@ -1499,9 +1564,15 @@ You MUST output ONLY a valid JSON object matching this structure:
     const key = `telegram:mg:photos:${chatId}:${mediaGroupId}`;
     const redis = this.redisReader?.redis;
     if (redis) {
-      await redis.rpush(key, JSON.stringify(entry));
-      await redis.expire(key, MEDIA_GROUP_TTL_SECONDS);
-      return;
+      try {
+        await redis.rpush(key, JSON.stringify(entry));
+        await redis.expire(key, MEDIA_GROUP_TTL_SECONDS);
+        return;
+      } catch (err: any) {
+        this.logger.warn(
+          `Redis error in appendMediaGroupPhoto (${key}), falling back to in-memory: ${err.message}`
+        );
+      }
     }
 
     const now = Date.now();
@@ -1522,19 +1593,27 @@ You MUST output ONLY a valid JSON object matching this structure:
     const key = `telegram:mg:photos:${chatId}:${mediaGroupId}`;
     const redis = this.redisReader?.redis;
     if (redis) {
-      const rawList = await redis.lrange(key, 0, -1);
-      const parsed: MediaGroupPhotoEntry[] = [];
-      for (const item of rawList || []) {
-        try {
-          const obj = typeof item === 'string' ? JSON.parse(item) : item;
-          if (obj && typeof obj.url === 'string' && typeof obj.messageId === 'number') {
-            parsed.push({ messageId: obj.messageId, url: obj.url });
+      try {
+        const rawList = await redis.lrange(key, 0, -1);
+        const parsed: MediaGroupPhotoEntry[] = [];
+        for (const item of rawList || []) {
+          try {
+            const obj = typeof item === 'string' ? JSON.parse(item) : item;
+            if (obj && typeof obj.url === 'string' && typeof obj.messageId === 'number') {
+              parsed.push({ messageId: obj.messageId, url: obj.url });
+            }
+          } catch {
+            // ignore malformed entry
           }
-        } catch {
-          // ignore malformed entry
         }
+        if (parsed.length > 0) {
+          return parsed;
+        }
+      } catch (err: any) {
+        this.logger.warn(
+          `Redis error in readMediaGroupPhotos (${key}), falling back to in-memory: ${err.message}`
+        );
       }
-      return parsed;
     }
 
     const existing = this.inMemoryMediaGroupPhotos.get(key);
@@ -1553,8 +1632,14 @@ You MUST output ONLY a valid JSON object matching this structure:
     const key = `telegram:mg:caption:${chatId}:${mediaGroupId}`;
     const redis = this.redisReader?.redis;
     if (redis) {
-      await redis.set(key, caption, { ex: MEDIA_GROUP_TTL_SECONDS });
-      return;
+      try {
+        await redis.set(key, caption, { ex: MEDIA_GROUP_TTL_SECONDS });
+        return;
+      } catch (err: any) {
+        this.logger.warn(
+          `Redis error in writeMediaGroupCaption (${key}), falling back to in-memory: ${err.message}`
+        );
+      }
     }
 
     const now = Date.now();
@@ -1572,8 +1657,16 @@ You MUST output ONLY a valid JSON object matching this structure:
     const key = `telegram:mg:caption:${chatId}:${mediaGroupId}`;
     const redis = this.redisReader?.redis;
     if (redis) {
-      const val = await redis.get<string>(key);
-      return typeof val === 'string' ? val : null;
+      try {
+        const val = await redis.get<string>(key);
+        if (typeof val === 'string') {
+          return val;
+        }
+      } catch (err: any) {
+        this.logger.warn(
+          `Redis error in readMediaGroupCaption (${key}), falling back to in-memory: ${err.message}`
+        );
+      }
     }
 
     const existing = this.inMemoryMediaGroupCaptions.get(key);
@@ -1591,12 +1684,19 @@ You MUST output ONLY a valid JSON object matching this structure:
     const key = `telegram:mg:task:${chatId}:${mediaGroupId}`;
     const redis = this.redisReader?.redis;
     if (redis) {
-      const raw = await redis.get(key);
-      if (!raw) return null;
       try {
-        return (typeof raw === 'string' ? JSON.parse(raw) : raw) as MediaGroupTaskState;
-      } catch {
-        return null;
+        const raw = await redis.get(key);
+        if (raw) {
+          try {
+            return (typeof raw === 'string' ? JSON.parse(raw) : raw) as MediaGroupTaskState;
+          } catch {
+            return null;
+          }
+        }
+      } catch (err: any) {
+        this.logger.warn(
+          `Redis error in readMediaGroupTaskState (${key}), falling back to in-memory: ${err.message}`
+        );
       }
     }
 
@@ -1608,6 +1708,20 @@ You MUST output ONLY a valid JSON object matching this structure:
     return null;
   }
 
+  private writeInMemoryMediaGroupTaskState(
+    chatId: number | string,
+    mediaGroupId: string,
+    state: MediaGroupTaskState
+  ): void {
+    const key = `telegram:mg:task:${chatId}:${mediaGroupId}`;
+    const now = Date.now();
+    this.pruneExpiredEntries(this.inMemoryMediaGroupTasks, now);
+    this.inMemoryMediaGroupTasks.set(key, {
+      state: { ...state },
+      expiresAt: now + MEDIA_GROUP_TTL_SECONDS * 1000,
+    });
+  }
+
   private async writeMediaGroupTaskState(
     chatId: number | string,
     mediaGroupId: string,
@@ -1616,16 +1730,17 @@ You MUST output ONLY a valid JSON object matching this structure:
     const key = `telegram:mg:task:${chatId}:${mediaGroupId}`;
     const redis = this.redisReader?.redis;
     if (redis) {
-      await redis.set(key, JSON.stringify(state), { ex: MEDIA_GROUP_TTL_SECONDS });
-      return;
+      try {
+        await redis.set(key, JSON.stringify(state), { ex: MEDIA_GROUP_TTL_SECONDS });
+        return;
+      } catch (err: any) {
+        this.logger.warn(
+          `Redis error in writeMediaGroupTaskState (${key}), falling back to in-memory: ${err.message}`
+        );
+      }
     }
 
-    const now = Date.now();
-    this.pruneExpiredEntries(this.inMemoryMediaGroupTasks, now);
-    this.inMemoryMediaGroupTasks.set(key, {
-      state: { ...state },
-      expiresAt: now + MEDIA_GROUP_TTL_SECONDS * 1000,
-    });
+    this.writeInMemoryMediaGroupTaskState(chatId, mediaGroupId, state);
   }
 
   private async acquireMediaGroupLock(
@@ -1635,15 +1750,23 @@ You MUST output ONLY a valid JSON object matching this structure:
   ): Promise<boolean> {
     const lockKey = `telegram:mg:lock:${chatId}:${mediaGroupId}`;
     const deadline = Date.now() + MEDIA_GROUP_LOCK_MAX_WAIT_MS;
-    const redis = this.redisReader?.redis;
+    let useRedis = Boolean(this.redisReader?.redis);
 
     while (true) {
-      if (redis) {
-        const res = await redis.set(lockKey, lockToken, {
-          nx: true,
-          ex: MEDIA_GROUP_LOCK_TTL_SECONDS,
-        });
-        if (res === 'OK') return true;
+      if (useRedis && this.redisReader?.redis) {
+        try {
+          const res = await this.redisReader.redis.set(lockKey, lockToken, {
+            nx: true,
+            ex: MEDIA_GROUP_LOCK_TTL_SECONDS,
+          });
+          if (res === 'OK') return true;
+        } catch (err: any) {
+          this.logger.warn(
+            `Redis error in acquireMediaGroupLock (${lockKey}), falling back to in-memory: ${err.message}`
+          );
+          useRedis = false;
+          continue;
+        }
       } else {
         const now = Date.now();
         this.pruneExpiredEntries(this.inMemoryMediaGroupLocks, now);
@@ -1683,7 +1806,6 @@ You MUST output ONLY a valid JSON object matching this structure:
       } catch (err: any) {
         this.logger.warn(`Failed to release media group lock (${lockKey}): ${err.message}`);
       }
-      return;
     }
 
     const existing = this.inMemoryMediaGroupLocks.get(lockKey);
@@ -1706,11 +1828,11 @@ You MUST output ONLY a valid JSON object matching this structure:
     }
   }
 
-  private dedupeAndSortPhotos(entries: MediaGroupPhotoEntry[]): string[] {
+  private dedupeAndSortPhotoEntries(entries: MediaGroupPhotoEntry[]): MediaGroupPhotoEntry[] {
     const sorted = [...entries].sort((a, b) => a.messageId - b.messageId);
     const seenIds = new Set<number>();
     const seenUrls = new Set<string>();
-    const urls: string[] = [];
+    const deduped: MediaGroupPhotoEntry[] = [];
 
     for (const entry of sorted) {
       if (seenIds.has(entry.messageId) || seenUrls.has(entry.url)) {
@@ -1718,10 +1840,10 @@ You MUST output ONLY a valid JSON object matching this structure:
       }
       seenIds.add(entry.messageId);
       seenUrls.add(entry.url);
-      urls.push(entry.url);
+      deduped.push(entry);
     }
 
-    return urls;
+    return deduped;
   }
 
   private formatImagesSection(urls: string[]): string {
