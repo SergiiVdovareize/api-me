@@ -256,4 +256,49 @@ model CatcastDeviceRequest {
   @@index([deviceId, status])
 }
 
+enum WeekmapScope {
+  WEEK
+  WEEKEND
+}
+
+enum WeekmapStatus {
+  IDEA
+  PLANNED
+  DONE
+}
+
+model WeekmapBoard {
+  id          String         @id @default(cuid()) @db.VarChar(64)
+  key         String         @unique @db.VarChar(16)
+  title       String         @db.VarChar(120)
+  pinHash     String?        @map("pin_hash") @db.VarChar(256)
+  defaultYear Int            @map("default_year") @db.SmallInt
+  settings    Json           @default("{}")
+  entries     WeekmapEntry[]
+  createdAt   DateTime       @default(now()) @map("created_at")
+  updatedAt   DateTime       @updatedAt @map("updated_at")
+
+  @@map("weekmap_boards")
+}
+
+model WeekmapEntry {
+  id         String        @id @default(cuid()) @db.VarChar(64)
+  boardId    String        @map("board_id") @db.VarChar(64)
+  board      WeekmapBoard  @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  year       Int           @db.SmallInt
+  weekNumber Int           @map("week_number") @db.SmallInt
+  scope      WeekmapScope
+  title      String        @db.VarChar(200)
+  location   String?       @db.VarChar(120)
+  notes      String?       @db.Text
+  category   String?       @db.VarChar(40)
+  color      String?       @db.VarChar(20)
+  status     WeekmapStatus @default(PLANNED)
+  createdAt  DateTime      @default(now()) @map("created_at")
+  updatedAt  DateTime      @updatedAt @map("updated_at")
+
+  @@unique([boardId, year, weekNumber, scope])
+  @@map("weekmap_entries")
+}
+
 

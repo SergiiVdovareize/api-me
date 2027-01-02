@@ -32,6 +32,7 @@ import { OutboxModule } from './outbox/outbox.module';
 import { WhatsappModule } from './whatsapp/whatsapp.module';
 import { TelegramModule } from './telegram/telegram.module';
 import { CatcastModule } from './catcast/catcast.module';
+import { WeekmapModule } from './weekmap/weekmap.module';
 
 @Module({
   imports: [
@@ -74,6 +75,7 @@ import { CatcastModule } from './catcast/catcast.module';
     WhatsappModule,
     TelegramModule,
     CatcastModule,
+    WeekmapModule,
   ],
 
   controllers: [AppController],
